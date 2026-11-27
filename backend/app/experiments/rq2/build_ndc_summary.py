@@ -13,6 +13,7 @@ from src.common.data.ndc_adapter import read_ndc, build_ndc_records
 from src.common.encoding.bloom_filter import BloomFilterEncoder
 from src.common.paths import app_dir
 from src.rq2.collision_linkage import cohort_tokens
+from src.rq2.collision_v2_artifacts import V2_SCHEMAS, validate_v2_table
 from experiments.rq2.ndc_v2_runner import _adapter_config, _load_config
 
 
@@ -62,7 +63,7 @@ def _pre_run_expectations():
 def _pair_data(summary: pd.DataFrame, analytical: pd.DataFrame, pair: tuple[int, int]):
     row = _cell(summary, *pair)
     analytic = _cell(analytical, *pair)
-    return {"pair": pair, "f1": float(row.f1_mean), "e2": float(row.e2_precision_mean),
+    return {"pair": pair, "f1": float(row.f1_mean), "e2": float(row.e2_precision_mean_mean),
             "excess": float(row.excess_matched_mean), "fill": float(row.fill_mean),
             "qbar": float(analytic.q_mean), "universe": int(analytic.universe_size),
             "k_opt": float(analytic.k_opt)}
@@ -70,7 +71,7 @@ def _pair_data(summary: pd.DataFrame, analytical: pd.DataFrame, pair: tuple[int,
 
 def _claim1(summary, effects, baseline=(1024, 4), comparison=(256, 2)):
     base, comp = _cell(summary, *baseline), _cell(summary, *comparison)
-    reduction = 1 - float(comp.e2_precision_mean) / float(base.e2_precision_mean)
+    reduction = 1 - float(comp.e2_precision_mean_mean) / float(base.e2_precision_mean_mean)
     diff = effects.loc[effects.l.eq(comparison[0]) & effects.k.eq(comparison[1]) & effects.metric.eq("f1")]
     if len(diff) != 1:
         raise ValueError("Missing paired F1 effect for C-1")
@@ -200,6 +201,13 @@ def build_summary() -> Path:
     hmerge = d1_hypotheses.merge(hypotheses, on=["hypothesis", "scope"], how="outer", suffixes=("_dataset1", "_ndc"))
 
     controls = _read_csv("controls")
+    for name in V2_SCHEMAS:
+        validate_v2_table(name, _read_csv(name))
+    if set(expected.columns) != {"l", "k", "q_mean", "universe_size", "f", "u_times_f", "k_opt",
+                                  "analytical_expectation_e2_precision"} or len(expected) != 12:
+        raise ValueError("NDC pre-run analytical expectation table has an unexpected schema or row count")
+    if set(claim_table.claim) != {"C-1", "C-2", "C-3", "C-4"} or len(claim_table) != 4:
+        raise ValueError("NDC confirmatory claim table must contain exactly C-1 through C-4")
     control_summary = controls.groupby("split", as_index=False).agg(
         mean_hit=("hit", "mean"), mean_matched_null=("null_matched", "mean"),
         mean_random_gap=("random_gap", "mean"), max_random_gap=("random_gap", "max"))
@@ -228,10 +236,15 @@ def build_summary() -> Path:
         f"Below-150-entity flag: {descriptives['Entities below 150']}; >90%-identical-description flag: {descriptives['Description diversity above 90% identical']}.", "",
         "## Cross-dataset comparison", "", cross.to_markdown(index=False, floatfmt=".4f"), "",
         "The analytical table uses measured dataset-specific Qbar and `|U|`; the expected E2 precision values in `ndc_analytical_expectations.csv` are formula-derived, pre-run expectations, not observations.", "",
+        "### NDC pre-run analytical expectations", "", expected.to_markdown(index=False, floatfmt=".6f"), "",
         "## Controls", "", control_summary.to_markdown(index=False, floatfmt=".6f"), "",
         "Both frozen controls passed before grid scoring. See `controls.csv` for seed/split rows.", "",
         "## C-1 through C-4", "", claim_table.to_markdown(index=False), "",
         "C-1’s relative E2 reduction is largely a formula check against the pre-run analytical expectation; its held-out F1 difference and C-2’s validation-only selection are the informative confirmation results. CIs retain zero differences and are descriptive because entity splits overlap across seeds.", "",
+        "### C-4 paired matched-excess effects", "", c4_table.to_markdown(index=False, floatfmt=".6f"), "",
+        f"Fixed-key replay gate: {metadata.get('fixed_key_replay', {}).get('pass', False)} over "
+        f"{metadata.get('fixed_key_replay', {}).get('replayed_cells', 0)} primary cells; maximum absolute difference "
+        f"{metadata.get('fixed_key_replay', {}).get('max_abs_delta', float('nan')):.3g}. All frozen v2 hashes were retained.", "",
         "## Hypotheses", "", hmerge[["hypothesis", "scope", "verdict_dataset1", "verdict_ndc"]].to_markdown(index=False), "",
         "NDC verdicts use the frozen H1'-a/b/c, H2'-a/b/c and H3' definitions. Full evidence is in `hypotheses.csv`; paired intervals and corrected rank-biserial effects are in `paired_effects.csv`.", "",
         "## Recommendation and robustness", "",

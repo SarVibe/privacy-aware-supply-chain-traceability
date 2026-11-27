@@ -29,6 +29,8 @@ cache/
 typechain-types/
 results/
 /backend/app/data/raw/product.txt
+/backend/app/data/generated/rq2_v2_ndc/
+/backend/tmp_pytest_ndc/
 /backend/app/data/generated/noisy_all_fields_v1/
 *.zkeys
 *.r1cs
