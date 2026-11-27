@@ -293,7 +293,7 @@ def run_ndc(stage: str) -> Path:
             f"Scored {len(results.per_run)} cells in {grid_seconds:.3f}s after controls passed.",
             "No confirmatory estimate or recommendation is produced by this pilot.", "",
             "## Pilot-to-final-test entity overlap", "",
-            overlap_rows[["seed_b", "split_b", "entities_shared", "jaccard"]].to_markdown(index=False), "",
+            overlap_rows[["seed_b", "split_a", "entities_shared", "jaccard"]].to_markdown(index=False), "",
         ]), encoding="utf-8")
         pilot_file.replace(destination / "summary_pilot_ndc.md")
     else:
