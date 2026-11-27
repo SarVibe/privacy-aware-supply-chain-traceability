@@ -1,6 +1,6 @@
 # RQ1 Independent Replication Plan: Dataset B
 
-**Status:** Pre-registered protocol; commit before any replication experiment. Dataset B is `backend/app/data/raw/product.txt`; the source remains read-only. All replication results go under `backend/app/results/rq1_replication/`, and generated inputs under `backend/app/data/generated_replication/`.
+**Status:** Pre-specified protocol (committed to git before any experiment). Dataset B is `backend/app/data/raw/product.txt`; the source remains read-only. All replication results go under `backend/app/results/rq1_replication/`, and generated inputs under `backend/app/data/generated_replication/`.
 
 ## 1. Research question and hypotheses
 
@@ -28,7 +28,7 @@ The composite field set consists of this description plus `ACTIVE_NUMERATOR_STRE
 
 The entity key and matching text are built from overlapping source fields. Therefore same-entity records may have identical matching text at 0% noise. This is a known property and a limitation: exact matching may be near-perfect in the clean control, and fragmentation may be near 1.0 there. These are expected outcomes, not evidence that should be generalized to independently labeled entities.
 
-**Dataset-B-specific risks:** the entity key and matching text overlap by construction; `product.txt` requires cp1252 decoding; multi-ingredient products can have complex strength strings; empty-value handling affects both signatures and match fields; and the cluster sample is not representative of the full approximately 64.7k-record eligible population.
+**Dataset-B-specific risks:** the entity key and matching text overlap by construction; `product.txt` requires cp1252 decoding; multi-ingredient products can have complex strength strings; empty-value handling affects both signatures and match fields; and the cluster sample is not representative of the full approximately 64.7k-record eligible population. Dataset B uses one fixed cluster sample; the 10 seeds vary splits and noise, not the sample, so sampling variability is not measured.
 
 ## 4. Data-quality profile (pre-experiment)
 
@@ -40,7 +40,7 @@ Report the count of distinct entity pairs in the cluster sample whose normalized
 
 ## 5. Noise protocol
 
-Noise levels are 0%, 5%, 15%, 30%, and 40%. For each nonzero level p and each configured seed, select exactly `round(p * n)` records without replacement, where n is the full sampled dataset record count. Apply 1 or 2 typos, chosen using the shared generator and existing rules, to the description field only. Supported operations are substitution, deletion, insertion, or transposition. Protect digits; do not alter structured fields, `record_id`, or `entity_id`. Seed values are 0 through 9. The 0% data is the unmodified clean sample. As a pre-run sanity expectation, where same-entity source descriptions are identical, normalized exact recall at corruption rate p should be approximately `(1-p)^2`, because a pair remains text-identical when both records escape corruption: about 0.90, 0.72, 0.49, and 0.36 at 5%, 15%, 30%, and 40%; clean 0% recall is expected to be near 1.0. This is an approximate expectation, not a fitted target. The validator will compare observed primary composite recall with these values and flag deviations greater than 0.10 for investigation before interpretation; the report must document the investigation and result.
+Noise levels are 0%, 5%, 15%, 30%, and 40%. For each nonzero level p and each configured seed, select exactly `round(p * n)` records without replacement, where n is the full sampled dataset record count. Apply 1 or 2 typos, chosen using the shared generator and existing rules, to the description field only. Supported operations are substitution, deletion, insertion, or transposition. Protect digits; do not alter structured fields, `record_id`, or `entity_id`. Seed values are 0 through 9. The 0% data is the unmodified clean sample. As a pre-run sanity expectation, where same-entity source descriptions are identical, normalized exact recall at corruption rate p should be approximately `(1-p)^2`, because a pair remains text-identical when both records escape corruption: about 0.90, 0.72, 0.49, and 0.36 at 5%, 15%, 30%, and 40%; clean 0% recall is expected to be near 1.0. This is an approximate expectation, not a fitted target. Normalization can raise observed recall slightly above `(1-p)^2` by making some perturbed strings equivalent. The validator will compare observed primary composite recall with these values and flag deviations greater than 0.05 for investigation before interpretation; the report must document the investigation and result.
 
 ## 6. Splits
 
