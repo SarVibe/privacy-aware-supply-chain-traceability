@@ -1,0 +1,38 @@
+{
+  "source": "data/raw/product.txt",
+  "source_url": "data/raw/product.txt",
+  "retrieval_date": "not supplied",
+  "path": "backend/app/data/raw/product.txt",
+  "sha256": "63df57563d034f657493ba2e3047556de1ccc0f5f08d131732a72f12b2c4497c",
+  "data_rows": 116978,
+  "encoding": "cp1252",
+  "delimiter": "tab",
+  "header": [
+    "PRODUCTID",
+    "PRODUCTNDC",
+    "PRODUCTTYPENAME",
+    "PROPRIETARYNAME",
+    "PROPRIETARYNAMESUFFIX",
+    "NONPROPRIETARYNAME",
+    "DOSAGEFORMNAME",
+    "ROUTENAME",
+    "STARTMARKETINGDATE",
+    "ENDMARKETINGDATE",
+    "MARKETINGCATEGORYNAME",
+    "APPLICATIONNUMBER",
+    "LABELERNAME",
+    "SUBSTANCENAME",
+    "ACTIVE_NUMERATOR_STRENGTH",
+    "ACTIVE_INGRED_UNIT",
+    "PHARM_CLASSES",
+    "DEASCHEDULE",
+    "NDC_EXCLUDE_FLAG",
+    "LISTING_RECORD_CERTIFIED_THROUGH"
+  ],
+  "execution_environment": {
+    "interpreter": "C:\\Users\\M Sarvayan\\OneDrive\\Desktop\\RP-Component1\\backend\\venv313\\Scripts\\python.exe",
+    "python_version": "3.13.17",
+    "pip_freeze_sha256": "981b3e3bd14eb80d985b1bb3192a8053d258329239331bc15e2317c3b85bda5a",
+    "pip_freeze_hash_bytes": "exact stdout bytes from pip freeze"
+  }
+}
