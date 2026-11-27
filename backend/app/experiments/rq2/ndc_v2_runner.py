@@ -22,7 +22,7 @@ os.environ.setdefault("MPLCONFIGDIR", str(Path(__file__).resolve().parents[2] / 
 from src.common.config import load_config
 from src.common.data.ndc_adapter import build_ndc_records, inject_ndc_noise, read_ndc
 from src.common.data.schema import validate_frame
-from src.common.data.splitting import apply_reference_partition, save_split
+from src.common.data.splitting import apply_reference_partition
 from src.common.encoding.bloom_filter import BloomFilterEncoder
 from src.common.paths import app_dir
 from src.common.seeding import make_rng
@@ -159,7 +159,8 @@ def _env_metadata():
 
 def _partition(base, rq1, cfg, seed, paths):
     split = build_seed_partition(base, rq1, cfg, seed)
-    save_split(split, paths["splits"] / f"split_seed{seed}.json")
+    (paths["splits"] / f"split_seed{seed}.json").write_text(json.dumps(split, indent=2) + "\n",
+                                                               encoding="utf-8")
     return split
 
 
@@ -170,7 +171,8 @@ def _pilot_subset(base, rq1, cfg, paths):
         entity_ids, size=min(len(entity_ids), cfg.pilot.max_entities), replace=False)
     pilot_base = base.loc[base[eid].isin(selected)].copy()
     split = build_seed_partition(pilot_base, rq1, cfg, cfg.pilot.seed)
-    save_split(split, paths["splits"] / "split_seed101_pilot.json")
+    (paths["splits"] / "split_seed101_pilot.json").write_text(json.dumps(split, indent=2) + "\n",
+                                                                 encoding="utf-8")
     return pilot_base, split
 
 
