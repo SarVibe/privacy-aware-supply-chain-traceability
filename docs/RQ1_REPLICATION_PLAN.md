@@ -74,5 +74,17 @@ Treat all existing RQ1 artifacts as immutable: `backend/app/results/rq1/`, `rq1_
 
 ## 11. Deviations
 
-None. Any change after this plan is committed must be added here with the date, reason, affected protocol item, and whether it occurred before or after outcomes were inspected. No experiment may begin until this plan is committed and reviewed.
+### Addendum A1 — expectations after the Stage 1 profile
+
+**Date:** 2026-11-27  
+**Timing:** Added after Stage 1 profile, before any experimental outcome.
+
+These are expectations, not changes to the protocol, hypotheses, or analysis:
+
+- Exact matching is expected to have precision about 1.0 and recall about `(1-p)^2` across the positive noise rates, subject to the pre-specified normalization sanity check.
+- Fuzzy precision may be lower than in dataset A because the cluster sample contains about 3.7 times as many clean composite look-alike pairs per entity (193/306 versus 26/149).
+- The fuzzy-versus-exact F1 crossover noise level may be higher than in dataset A and may be beyond 40%.
+- The composite-versus-description performance gap may be larger than in dataset A.
+
+Any later change to the committed protocol must be recorded below with the date, reason, affected item, and whether outcomes had been inspected. No experiment may begin until the plan and this addendum are committed.
 
