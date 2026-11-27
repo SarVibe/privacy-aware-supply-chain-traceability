@@ -131,7 +131,10 @@ def build_ndc_records(source: DataFrame, *, seed: int = BUILD_SEED, n_entities: 
               "records_removed_by_cap": cap_dropped, "sampled_entities": len(chosen), "sampled_records": len(result),
               "entity_bucket_counts": {k: len(v) for k,v in buckets.items()}, "sample_bucket_counts": {k: allocation[k] for k in buckets},
               "record_distribution": {"min": int(counts.min()) if len(counts) else 0, "median": float(counts.median()) if len(counts) else 0,
-                                     "mean": float(counts.mean()) if len(counts) else 0, "max": int(counts.max()) if len(counts) else 0},
+                                     "mean": float(counts.mean()) if len(counts) else 0,
+                                     "p25": float(counts.quantile(0.25)) if len(counts) else 0,
+                                     "p75": float(counts.quantile(0.75)) if len(counts) else 0,
+                                     "max": int(counts.max()) if len(counts) else 0},
               "distinct_labelers": int(result.labeler.nunique()) if len(result) else 0,
               "identical_description_entity_fraction": float(identical.eq(1).mean()) if len(identical) else 0.0,
               "build_seed": seed, "entity_target": n_entities, "cap": cap}
