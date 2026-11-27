@@ -240,7 +240,7 @@ def build_summary() -> Path:
         "## Controls", "", control_summary.to_markdown(index=False, floatfmt=".6f"), "",
         "Both frozen controls passed before grid scoring. See `controls.csv` for seed/split rows.", "",
         "## C-1 through C-4", "", claim_table.to_markdown(index=False), "",
-        "C-1’s relative E2 reduction is largely a formula check against the pre-run analytical expectation; its held-out F1 difference and C-2’s validation-only selection are the informative confirmation results. CIs retain zero differences and are descriptive because entity splits overlap across seeds.", "",
+        "C-1’s relative E2 reduction is largely a formula check against the pre-run analytical expectation; its held-out F1 difference and C-2’s validation-only selection are the informative confirmation results. Paired bootstrap CIs were computed with zero paired differences retained; the intervals are descriptive because entity splits overlap across seeds.", "",
         "### C-4 paired matched-excess effects", "", c4_table.to_markdown(index=False, floatfmt=".6f"), "",
         f"Fixed-key replay gate: {metadata.get('fixed_key_replay', {}).get('pass', False)} over "
         f"{metadata.get('fixed_key_replay', {}).get('replayed_cells', 0)} primary cells; maximum absolute difference "
