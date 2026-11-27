@@ -1,0 +1,15 @@
+extends: rq2_collision_v2
+dataset:
+  name: fda_ndc_directory
+  raw_path: data/raw/product.txt
+  n_entities: 300
+  build_seed: 20261128
+  max_records_per_entity: 20
+  pilot_seed: 101
+  pilot_max_entities: 60
+seeds: [10, 11, 12, 13, 14]
+output_paths:
+  prepared: data/generated/rq2_v2_ndc/prepared
+  splits: data/generated/rq2_v2_ndc/splits
+  noisy: data/generated/rq2_v2_ndc/noisy
+  results: results/rq2_v2_ndc
