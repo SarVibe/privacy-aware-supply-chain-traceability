@@ -1,0 +1,19 @@
+extends: rq1
+paths:
+  raw: data/raw_replication
+  raw_filename: product.txt
+  prepared: data/generated_replication/prepared
+  splits: data/generated_replication/splits
+  noisy: data/generated_replication/noisy
+  results: results
+columns:
+  record_id: record_id
+  entity_id: entity_id
+  description: description
+  molecule: nonproprietary_name
+  dosage: strength_and_unit
+  dosage_form: dosage_form
+  pack_size: route
+noise_levels: [0.0, 0.05, 0.15, 0.30, 0.40]
+noise_fields: [description]
+val_fraction: 0.50

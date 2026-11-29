@@ -260,12 +260,9 @@ def build_summary() -> Path:
         "- Formal privacy is addressed by RQ3. These empirical results do not establish a formal privacy guarantee.",
         "- No protocol deviations were made. Verify source and runtime details in `metadata.json` and `ndc_provenance.json`.", "",
     ])
-    path = RESULTS / "summary_ndc.md"
-    path.write_text(summary, encoding="utf-8")
-    generated_v2_summary = RESULTS / "summary_v2.md"
-    if generated_v2_summary.exists():
-        generated_v2_summary.unlink()
-    return path
+    from experiments.rq2.render_ndc_doc import build_doc
+
+    return build_doc()
 
 
 if __name__ == "__main__":

@@ -27,7 +27,6 @@ coverage/
 artifacts/
 cache/
 typechain-types/
-results/
 /backend/app/data/raw/product.txt
 /backend/app/data/generated/rq2_v2_ndc/
 /backend/tmp_pytest_ndc/
@@ -45,3 +44,10 @@ pnpm-debug.log*
 .DS_Store
 Thumbs.db
 /_to_delete/
+
+results/
+
+/audits/
+/backend/app/data/generated_replication/
+/backend/app/data/generated/noisy_p3/
+/backend/app/data/raw_replication/

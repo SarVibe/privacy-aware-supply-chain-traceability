@@ -30,6 +30,34 @@ def dice_pair(a: NDArray[np.uint8], b: NDArray[np.uint8]) -> float:
     return float(dice_matrix(a[None, :], b[None, :])[0, 0])
 
 
+def dice_matrix_packed(bits: NDArray[np.uint8], block_size: int = 128) -> NDArray[np.float64]:
+    """Compute a symmetric Dice matrix with packed uint64 intersections and popcount."""
+    if bits.ndim != 2:
+        raise ValueError("bits must be a two-dimensional matrix")
+    if not hasattr(np, "bitwise_count"):
+        return dice_matrix(bits, bits)
+    if type(block_size) is not int or block_size < 1:
+        raise ValueError("block_size must be a positive integer")
+    packed = np.packbits(bits, axis=1, bitorder="little")
+    if packed.shape[1] % 8:
+        packed = np.pad(packed, ((0, 0), (0, 8 - packed.shape[1] % 8)))
+    words = np.ascontiguousarray(packed).view(np.uint64)
+    sizes = bits.sum(axis=1, dtype=np.uint64)
+    n = len(bits)
+    result = np.zeros((n, n), dtype=np.float64)
+    for start in range(0, n, block_size):
+        left = words[start : start + block_size]
+        for end in range(start, n, block_size):
+            right = words[end : end + block_size]
+            intersections = np.bitwise_count(left[:, None, :] & right[None, :, :]).sum(axis=2, dtype=np.uint64)
+            denominator = sizes[start : start + len(left), None] + sizes[None, end : end + len(right)]
+            scores = np.divide(2.0 * intersections, denominator, out=np.zeros(denominator.shape, dtype=np.float64), where=denominator > 0)
+            result[start : start + len(left), end : end + len(right)] = scores
+            if start != end:
+                result[end : end + len(right), start : start + len(left)] = scores.T
+    return result
+
+
 def compute_similar_pairs(
     bits: NDArray[np.uint8], tau_min: float, block_size: int = 1000
 ) -> tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]]:

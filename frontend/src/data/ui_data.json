@@ -1,0 +1,1894 @@
+{
+ "meta": {
+  "generated": "2026-11-29",
+  "title": "Privacy-preserving record linkage: results",
+  "resolver": "Supervisor's Algorithm 1 (matching and cluster assignment)",
+  "labels": [
+   "Post-hoc re-evaluation",
+   "Storage simulated in memory (no blockchain step in these tests)"
+  ],
+  "sources": [
+   {
+    "file": "rq1/raw_runs.csv",
+    "sha256": "64dcd7862f8c"
+   },
+   {
+    "file": "rq1_algorithm1_followup_v1/corrected_statistics_v3.csv",
+    "sha256": "81f75056ddf5"
+   },
+   {
+    "file": "rq1_algorithm1_followup_v1/raw_results_v3.csv",
+    "sha256": "4c1ae50877da"
+   },
+   {
+    "file": "rq1_algorithm1_followup_v1/summary_primary_v3.csv",
+    "sha256": "84aaf5ce77ea"
+   },
+   {
+    "file": "rq1_algorithm1_ndc_v1/REPORT_RQ1_NDC.md",
+    "sha256": "689637bfedd5"
+   },
+   {
+    "file": "rq1_algorithm1_ndc_v1/raw/raw_results.csv",
+    "sha256": "07aa1b533fd6"
+   },
+   {
+    "file": "rq1_algorithm1_ndc_v1/raw/split_sizes.csv",
+    "sha256": "ad47766c177f"
+   },
+   {
+    "file": "rq1_algorithm1_ndc_v1/raw/statistics.csv",
+    "sha256": "a3a0c48adbd4"
+   },
+   {
+    "file": "rq1_algorithm1_v3_revision1/REPORT_RQ1_v3_revision1.md",
+    "sha256": "c6665bb8a9b7"
+   },
+   {
+    "file": "rq1_posthoc/p1_blocked_split3070/raw_runs.csv",
+    "sha256": "9d886f340f18"
+   },
+   {
+    "file": "rq1_posthoc/p2_split5050/raw_runs.csv",
+    "sha256": "5b6056809c4a"
+   },
+   {
+    "file": "rq1_posthoc/p3_noise40/raw_runs.csv",
+    "sha256": "1d2b64562b2a"
+   },
+   {
+    "file": "rq1_replication/raw_runs.csv",
+    "sha256": "f2826dc9ef58"
+   },
+   {
+    "file": "rq2_algorithm1_v1/REPORT_RQ2.md",
+    "sha256": "13d212df729c"
+   },
+   {
+    "file": "rq2_algorithm1_v1/hypotheses_original/HYPOTHESES_COMPARISON.md",
+    "sha256": "ff44e15ca326"
+   },
+   {
+    "file": "rq2_algorithm1_v1/hypotheses_original/summary.json",
+    "sha256": "347677be6a7a"
+   },
+   {
+    "file": "rq2_algorithm1_v1/raw/test_resolver_independent_fda_ndc.csv",
+    "sha256": "e5ecc4403d91"
+   },
+   {
+    "file": "rq2_algorithm1_v1/raw/test_resolver_independent_supply_chain.csv",
+    "sha256": "e12dc5b1d908"
+   },
+   {
+    "file": "rq2_algorithm1_v1/raw/test_utility_fda_ndc.csv",
+    "sha256": "7f104cc42f9d"
+   },
+   {
+    "file": "rq2_algorithm1_v1/raw/test_utility_supply_chain.csv",
+    "sha256": "92f6df6cd780"
+   },
+   {
+    "file": "rq2_algorithm1_v1/tables/fda_ndc_comparisons.csv",
+    "sha256": "55e021b82d6d"
+   },
+   {
+    "file": "rq2_algorithm1_v1/tables/fda_ndc_grid_means.csv",
+    "sha256": "e2b9cfb129d1"
+   },
+   {
+    "file": "rq2_algorithm1_v1/tables/fda_ndc_selection_frequency.csv",
+    "sha256": "1e017d6d8940"
+   },
+   {
+    "file": "rq2_algorithm1_v1/tables/supply_chain_comparisons.csv",
+    "sha256": "b3f24c9edde5"
+   },
+   {
+    "file": "rq2_algorithm1_v1/tables/supply_chain_grid_means.csv",
+    "sha256": "d61e93e7aa2b"
+   },
+   {
+    "file": "rq2_algorithm1_v1/tables/supply_chain_selection_frequency.csv",
+    "sha256": "bbc73d407486"
+   },
+   {
+    "file": "rq2_dictionary_attack_v1/outputs/a_comparisons.csv",
+    "sha256": "7b108369cc73"
+   },
+   {
+    "file": "rq2_dictionary_attack_v1/outputs/a_per_round.csv",
+    "sha256": "f85741574a30"
+   },
+   {
+    "file": "rq2_limitations_v1/outputs/a_sensitivity_uncertainty.csv",
+    "sha256": "d186f17449a6"
+   },
+   {
+    "file": "rq2_limitations_v1/outputs/b1_across_rounds.csv",
+    "sha256": "7d6c7c995c2a"
+   },
+   {
+    "file": "rq2_limitations_v1/outputs/b2_within_round.csv",
+    "sha256": "e53075ddb9e3"
+   },
+   {
+    "file": "rq2_limitations_v1/outputs/c_exact_privacy.csv",
+    "sha256": "cdd1342b7679"
+   }
+  ],
+  "consistency": {
+   "checked": 126,
+   "mismatches": 0
+  }
+ },
+ "rq1": {
+  "datasets": [
+   {
+    "key": "supply_chain",
+    "label": "Supply Chain Shipment",
+    "role": "Primary dataset",
+    "records": 1855,
+    "entities": 149,
+    "rounds": 10,
+    "split": "30% tuning / 70% testing",
+    "source_report": "REPORT_RQ1_v3_revision1.md",
+    "series": {
+     "fuzzy": [
+      {
+       "noise": 0.05,
+       "mean": 0.8223,
+       "lo": 0.686,
+       "hi": 0.9346
+      },
+      {
+       "noise": 0.15,
+       "mean": 0.8198,
+       "lo": 0.7125,
+       "hi": 0.9039
+      },
+      {
+       "noise": 0.3,
+       "mean": 0.8124,
+       "lo": 0.7061,
+       "hi": 0.8986
+      }
+     ],
+     "exact": [
+      {
+       "noise": 0.05,
+       "mean": 0.9092,
+       "lo": 0.8988,
+       "hi": 0.9229
+      },
+      {
+       "noise": 0.15,
+       "mean": 0.8101,
+       "lo": 0.7962,
+       "hi": 0.8384
+      },
+      {
+       "noise": 0.3,
+       "mean": 0.6492,
+       "lo": 0.6193,
+       "hi": 0.6758
+      }
+     ]
+    },
+    "stats": [
+     {
+      "noise": 0.05,
+      "diff": -0.0869,
+      "ci_low": -0.3889,
+      "ci_high": 0.2152,
+      "p_holm": 0.9318,
+      "wins": 1,
+      "n": 10,
+      "status": "no"
+     },
+     {
+      "noise": 0.15,
+      "diff": 0.0098,
+      "ci_low": -0.2416,
+      "ci_high": 0.2612,
+      "p_holm": 0.9318,
+      "wins": 5,
+      "n": 10,
+      "status": "partly"
+     },
+     {
+      "noise": 0.3,
+      "diff": 0.1632,
+      "ci_low": -0.0454,
+      "ci_high": 0.3717,
+      "p_holm": 0.1657,
+      "wins": 10,
+      "n": 10,
+      "status": "partly"
+     }
+    ],
+    "checks": [
+     {
+      "text": "Fuzzy matching is more accurate than exact matching at 5% typos",
+      "status": "no",
+      "detail": "1 of 10 test rounds favoured fuzzy; difference -0.087 (plausible range -0.389 to +0.215)"
+     },
+     {
+      "text": "Fuzzy matching is more accurate than exact matching at 15% typos",
+      "status": "partly",
+      "detail": "5 of 10 test rounds favoured fuzzy; difference +0.010 (plausible range -0.242 to +0.261)"
+     },
+     {
+      "text": "Fuzzy matching is more accurate than exact matching at 30% typos",
+      "status": "partly",
+      "detail": "10 of 10 test rounds favoured fuzzy; difference +0.163 (plausible range -0.045 to +0.372)"
+     },
+     {
+      "text": "Fuzzy matching reaches at least 90% accuracy at 5% typos",
+      "status": "no",
+      "detail": "Measured 82.2%"
+     }
+    ],
+    "h1_supported": false,
+    "floor_met": false,
+    "why": {
+     "0.05": {
+      "fuzzy_found": 0.9495,
+      "exact_found": 0.8336,
+      "fuzzy_correct": 0.7409,
+      "exact_correct": 1.0
+     },
+     "0.15": {
+      "fuzzy_found": 0.9314,
+      "exact_found": 0.681,
+      "fuzzy_correct": 0.748,
+      "exact_correct": 1.0
+     },
+     "0.3": {
+      "fuzzy_found": 0.9001,
+      "exact_found": 0.4808,
+      "fuzzy_correct": 0.7616,
+      "exact_correct": 1.0
+     }
+    },
+    "other": [
+     {
+      "name": "Earlier resolver on the same data (connected components)",
+      "tag": "comparison",
+      "points": [
+       {
+        "noise": 0.05,
+        "fuzzy": 0.7674,
+        "exact": 0.9092
+       },
+       {
+        "noise": 0.15,
+        "fuzzy": 0.7588,
+        "exact": 0.8101
+       },
+       {
+        "noise": 0.3,
+        "fuzzy": 0.7372,
+        "exact": 0.6492
+       }
+      ]
+     },
+     {
+      "name": "Original frozen study (connected components)",
+      "tag": "earlier method",
+      "points": [
+       {
+        "noise": 0.05,
+        "fuzzy": 0.7856,
+        "exact": 0.9094
+       },
+       {
+        "noise": 0.15,
+        "fuzzy": 0.7697,
+        "exact": 0.8113
+       },
+       {
+        "noise": 0.3,
+        "fuzzy": 0.7565,
+        "exact": 0.6491
+       }
+      ]
+     },
+     {
+      "name": "P1: exact grouping by dosage/form/pack + fuzzy",
+      "tag": "exploratory (breaks Algorithm 1)",
+      "points": [
+       {
+        "noise": 0.05,
+        "fuzzy": 0.9875,
+        "exact": 0.9094
+       },
+       {
+        "noise": 0.15,
+        "fuzzy": 0.987,
+        "exact": 0.8113
+       },
+       {
+        "noise": 0.3,
+        "fuzzy": 0.9869,
+        "exact": 0.6491
+       }
+      ]
+     },
+     {
+      "name": "P2: 50/50 split, fuzzy",
+      "tag": "exploratory",
+      "points": [
+       {
+        "noise": 0.05,
+        "fuzzy": 0.9158,
+        "exact": 0.9062
+       },
+       {
+        "noise": 0.15,
+        "fuzzy": 0.8905,
+        "exact": 0.8089
+       },
+       {
+        "noise": 0.3,
+        "fuzzy": 0.8486,
+        "exact": 0.6474
+       }
+      ]
+     },
+     {
+      "name": "P3: 40% typos",
+      "tag": "exploratory",
+      "points": [
+       {
+        "noise": 0.4,
+        "fuzzy": 0.7348,
+        "exact": 0.529
+       }
+      ]
+     }
+    ],
+    "fragmentation": {
+     "0.05": {
+      "fuzzy": 1.1571,
+      "exact": 1.8608
+     },
+     "0.15": {
+      "fuzzy": 1.2788,
+      "exact": 3.1455
+     },
+     "0.3": {
+      "fuzzy": 1.5027,
+      "exact": 5.0528
+     }
+    },
+    "test_label": "One-sided corrected t-test (Nadeau-Bengio), Holm over 5%, 15%, 30%; ranges are two-sided 95%",
+    "secondary_wilcoxon": {
+     "levels": [
+      {
+       "noise": 0.05,
+       "p": 0.99707
+      },
+      {
+       "noise": 0.15,
+       "p": 0.3125
+      },
+      {
+       "noise": 0.3,
+       "p": 0.000977
+      }
+     ],
+     "note": "Secondary descriptive check (protocol): one-sided, assumes independent rounds; no multiplicity adjustment defined"
+    }
+   },
+   {
+    "key": "fda_ndc",
+    "label": "FDA NDC drug products",
+    "role": "Second dataset check",
+    "records": 1626,
+    "entities": 306,
+    "rounds": 10,
+    "split": "50% tuning / 50% testing",
+    "source_report": "REPORT_RQ1_NDC.md",
+    "series": {
+     "fuzzy": [
+      {
+       "noise": 0.05,
+       "mean": 0.901,
+       "lo": 0.7436,
+       "hi": 0.9639
+      },
+      {
+       "noise": 0.15,
+       "mean": 0.8849,
+       "lo": 0.7837,
+       "hi": 0.938
+      },
+      {
+       "noise": 0.3,
+       "mean": 0.849,
+       "lo": 0.7586,
+       "hi": 0.8826
+      },
+      {
+       "noise": 0.4,
+       "mean": 0.8213,
+       "lo": 0.6912,
+       "hi": 0.854
+      }
+     ],
+     "exact": [
+      {
+       "noise": 0.05,
+       "mean": 0.9483,
+       "lo": 0.9393,
+       "hi": 0.9579
+      },
+      {
+       "noise": 0.15,
+       "mean": 0.8549,
+       "lo": 0.8328,
+       "hi": 0.8722
+      },
+      {
+       "noise": 0.3,
+       "mean": 0.6809,
+       "lo": 0.655,
+       "hi": 0.7027
+      },
+      {
+       "noise": 0.4,
+       "mean": 0.5438,
+       "lo": 0.5003,
+       "hi": 0.5656
+      }
+     ]
+    },
+    "stats": [
+     {
+      "noise": 0.05,
+      "diff": -0.0473,
+      "ci_low": -0.1946,
+      "ci_high": 0.0999,
+      "p_holm": 0.7572,
+      "wins": 2,
+      "n": 10,
+      "status": "no"
+     },
+     {
+      "noise": 0.15,
+      "diff": 0.0301,
+      "ci_low": -0.0647,
+      "ci_high": 0.1248,
+      "p_holm": 0.4914,
+      "wins": 9,
+      "n": 10,
+      "status": "partly"
+     },
+     {
+      "noise": 0.3,
+      "diff": 0.1681,
+      "ci_low": 0.0876,
+      "ci_high": 0.2487,
+      "p_holm": 0.0016,
+      "wins": 10,
+      "n": 10,
+      "status": "yes"
+     }
+    ],
+    "checks": [
+     {
+      "text": "Fuzzy matching is more accurate than exact matching at 5% typos",
+      "status": "no",
+      "detail": "2 of 10 test rounds favoured fuzzy; difference -0.047 (plausible range -0.195 to +0.100)"
+     },
+     {
+      "text": "Fuzzy matching is more accurate than exact matching at 15% typos",
+      "status": "partly",
+      "detail": "9 of 10 test rounds favoured fuzzy; difference +0.030 (plausible range -0.065 to +0.125)"
+     },
+     {
+      "text": "Fuzzy matching is more accurate than exact matching at 30% typos",
+      "status": "yes",
+      "detail": "10 of 10 test rounds favoured fuzzy; difference +0.168 (plausible range +0.088 to +0.249)"
+     },
+     {
+      "text": "Fuzzy matching reaches at least 90% accuracy at 5% typos",
+      "status": "yes",
+      "detail": "Measured 90.1%"
+     }
+    ],
+    "h1_supported": false,
+    "floor_met": true,
+    "why": {
+     "0.05": {
+      "fuzzy_found": 0.9702,
+      "exact_found": 0.9018,
+      "fuzzy_correct": 0.8482,
+      "exact_correct": 1.0
+     },
+     "0.15": {
+      "fuzzy_found": 0.9215,
+      "exact_found": 0.7468,
+      "fuzzy_correct": 0.8594,
+      "exact_correct": 1.0
+     },
+     "0.3": {
+      "fuzzy_found": 0.8424,
+      "exact_found": 0.5163,
+      "fuzzy_correct": 0.8698,
+      "exact_correct": 1.0
+     }
+    },
+    "other": [
+     {
+      "name": "Earlier resolver on the same data (connected components)",
+      "tag": "comparison",
+      "points": [
+       {
+        "noise": 0.05,
+        "fuzzy": 0.8982,
+        "exact": 0.9483
+       },
+       {
+        "noise": 0.15,
+        "fuzzy": 0.8679,
+        "exact": 0.8549
+       },
+       {
+        "noise": 0.3,
+        "fuzzy": 0.8227,
+        "exact": 0.6809
+       }
+      ]
+     },
+     {
+      "name": "Earlier replication study (connected components)",
+      "tag": "earlier method",
+      "points": [
+       {
+        "noise": 0.05,
+        "fuzzy": 0.9,
+        "exact": 0.954
+       },
+       {
+        "noise": 0.15,
+        "fuzzy": 0.8673,
+        "exact": 0.8457
+       },
+       {
+        "noise": 0.3,
+        "fuzzy": 0.823,
+        "exact": 0.6702
+       }
+      ]
+     }
+    ],
+    "fragmentation": {
+     "0.05": {
+      "fuzzy": 1.0886,
+      "exact": 1.2641
+     },
+     "0.15": {
+      "fuzzy": 1.2513,
+      "exact": 1.7542
+     },
+     "0.3": {
+      "fuzzy": 1.4956,
+      "exact": 2.515
+     }
+    },
+    "test_label": "One-sided corrected t-test (Nadeau-Bengio), Holm over 5%, 15%, 30%; ranges are two-sided 95%",
+    "plan": {
+     "50_50": [
+      {
+       "noise": 0.05,
+       "fuzzy_f1": 0.901023,
+       "exact_f1": 0.94835,
+       "diff": -0.047327,
+       "p_nb_raw": 0.757203,
+       "p_nb_holm": 0.757203,
+       "p_wilcoxon_raw": 0.99707,
+       "wins": 2,
+       "p_wilcoxon_holm4": 0.99707
+      },
+      {
+       "noise": 0.15,
+       "fuzzy_f1": 0.88493,
+       "exact_f1": 0.854875,
+       "diff": 0.030055,
+       "p_nb_raw": 0.245687,
+       "p_nb_holm": 0.491373,
+       "p_wilcoxon_raw": 0.024414,
+       "wins": 9,
+       "p_wilcoxon_holm4": 0.048828
+      },
+      {
+       "noise": 0.3,
+       "fuzzy_f1": 0.848999,
+       "exact_f1": 0.680879,
+       "diff": 0.16812,
+       "p_nb_raw": 0.000544,
+       "p_nb_holm": 0.001632,
+       "p_wilcoxon_raw": 0.000977,
+       "wins": 10,
+       "p_wilcoxon_holm4": 0.003906
+      },
+      {
+       "noise": 0.4,
+       "fuzzy_f1": 0.82134,
+       "exact_f1": 0.543778,
+       "diff": 0.277562,
+       "p_nb_raw": 0.000729,
+       "p_nb_holm": null,
+       "p_wilcoxon_raw": 0.000977,
+       "wins": 10,
+       "p_wilcoxon_holm4": 0.003906
+      }
+     ],
+     "30_70": [
+      {
+       "noise": 0.05,
+       "fuzzy_f1": 0.841648,
+       "exact_f1": 0.949034,
+       "diff": -0.107386,
+       "p_nb_raw": 0.794692,
+       "p_nb_holm": 1.0,
+       "p_wilcoxon_raw": 1.0,
+       "wins": 0,
+       "p_wilcoxon_holm4": 1.0
+      },
+      {
+       "noise": 0.15,
+       "fuzzy_f1": 0.833661,
+       "exact_f1": 0.849242,
+       "diff": -0.015581,
+       "p_nb_raw": 0.554705,
+       "p_nb_holm": 1.0,
+       "p_wilcoxon_raw": 0.652344,
+       "wins": 4,
+       "p_wilcoxon_holm4": 1.0
+      },
+      {
+       "noise": 0.3,
+       "fuzzy_f1": 0.825728,
+       "exact_f1": 0.677184,
+       "diff": 0.148544,
+       "p_nb_raw": 0.020155,
+       "p_nb_holm": 0.060464,
+       "p_wilcoxon_raw": 0.000977,
+       "wins": 10,
+       "p_wilcoxon_holm4": 0.003906
+      },
+      {
+       "noise": 0.4,
+       "fuzzy_f1": 0.808433,
+       "exact_f1": 0.538539,
+       "diff": 0.269895,
+       "p_nb_raw": 0.000428,
+       "p_nb_holm": null,
+       "p_wilcoxon_raw": 0.000977,
+       "wins": 10,
+       "p_wilcoxon_holm4": 0.003906
+      }
+     ]
+    },
+    "secondary_split": {
+     "name": "30% tuning / 70% testing",
+     "levels": [
+      {
+       "noise": 0.05,
+       "diff": -0.1074,
+       "p_holm": 1.0
+      },
+      {
+       "noise": 0.15,
+       "diff": -0.0156,
+       "p_holm": 1.0
+      },
+      {
+       "noise": 0.3,
+       "diff": 0.1485,
+       "p_holm": 0.0605
+      }
+     ]
+    }
+   }
+  ]
+ },
+ "rq2": {
+  "datasets": [
+   {
+    "key": "supply_chain",
+    "label": "Supply Chain Shipment",
+    "role": "Primary dataset",
+    "cells": [
+     {
+      "l": 1024,
+      "k": 2,
+      "f1": 0.8714,
+      "f1_earlier": 0.8369,
+      "f1_v2": 0.8289,
+      "attacker": 0.9193,
+      "freq_hit": 0.0133,
+      "freq_chance": 0.0028,
+      "freq_excess": 0.0106,
+      "fill": 0.0842,
+      "bytes": 128,
+      "saturated": false
+     },
+     {
+      "l": 1024,
+      "k": 4,
+      "f1": 0.8807,
+      "f1_earlier": 0.8393,
+      "f1_v2": 0.8013,
+      "attacker": 0.9897,
+      "freq_hit": 0.011,
+      "freq_chance": 0.0043,
+      "freq_excess": 0.0067,
+      "fill": 0.1623,
+      "bytes": 128,
+      "saturated": false
+     },
+     {
+      "l": 1024,
+      "k": 10,
+      "f1": 0.8677,
+      "f1_earlier": 0.8154,
+      "f1_v2": 0.8336,
+      "attacker": 0.9992,
+      "freq_hit": 0.0133,
+      "freq_chance": 0.0097,
+      "freq_excess": 0.0036,
+      "fill": 0.3537,
+      "bytes": 128,
+      "saturated": false
+     },
+     {
+      "l": 1024,
+      "k": 30,
+      "f1": 0.8626,
+      "f1_earlier": 0.836,
+      "f1_v2": 0.819,
+      "attacker": 0.9909,
+      "freq_hit": 0.0344,
+      "freq_chance": 0.0289,
+      "freq_excess": 0.0055,
+      "fill": 0.7211,
+      "bytes": 128,
+      "saturated": false
+     },
+     {
+      "l": 512,
+      "k": 2,
+      "f1": 0.8721,
+      "f1_earlier": 0.8385,
+      "f1_v2": 0.8026,
+      "attacker": 0.7568,
+      "freq_hit": 0.0088,
+      "freq_chance": 0.0043,
+      "freq_excess": 0.0045,
+      "fill": 0.1613,
+      "bytes": 64,
+      "saturated": false
+     },
+     {
+      "l": 512,
+      "k": 4,
+      "f1": 0.8684,
+      "f1_earlier": 0.8247,
+      "f1_v2": 0.8203,
+      "attacker": 0.9076,
+      "freq_hit": 0.0111,
+      "freq_chance": 0.0079,
+      "freq_excess": 0.0032,
+      "fill": 0.2964,
+      "bytes": 64,
+      "saturated": false
+     },
+     {
+      "l": 512,
+      "k": 10,
+      "f1": 0.8678,
+      "f1_earlier": 0.8167,
+      "f1_v2": 0.811,
+      "attacker": 0.9206,
+      "freq_hit": 0.025,
+      "freq_chance": 0.0193,
+      "freq_excess": 0.0057,
+      "fill": 0.5785,
+      "bytes": 64,
+      "saturated": false
+     },
+     {
+      "l": 512,
+      "k": 30,
+      "f1": 0.8586,
+      "f1_earlier": 0.7525,
+      "f1_v2": 0.406,
+      "attacker": 0.4934,
+      "freq_hit": 0.0676,
+      "freq_chance": 0.0569,
+      "freq_excess": 0.0106,
+      "fill": 0.9162,
+      "bytes": 64,
+      "saturated": false
+     },
+     {
+      "l": 256,
+      "k": 2,
+      "f1": 0.8694,
+      "f1_earlier": 0.836,
+      "f1_v2": 0.8379,
+      "attacker": 0.4863,
+      "freq_hit": 0.0134,
+      "freq_chance": 0.0079,
+      "freq_excess": 0.0055,
+      "fill": 0.2961,
+      "bytes": 32,
+      "saturated": false
+     },
+     {
+      "l": 256,
+      "k": 4,
+      "f1": 0.8551,
+      "f1_earlier": 0.8131,
+      "f1_v2": 0.8135,
+      "attacker": 0.5531,
+      "freq_hit": 0.0266,
+      "freq_chance": 0.0155,
+      "freq_excess": 0.011,
+      "fill": 0.5017,
+      "bytes": 32,
+      "saturated": false
+     },
+     {
+      "l": 256,
+      "k": 10,
+      "f1": 0.8458,
+      "f1_earlier": 0.8514,
+      "f1_v2": 0.849,
+      "attacker": 0.3731,
+      "freq_hit": 0.0383,
+      "freq_chance": 0.0384,
+      "freq_excess": -0.0001,
+      "fill": 0.815,
+      "bytes": 32,
+      "saturated": false
+     },
+     {
+      "l": 256,
+      "k": 30,
+      "f1": 0.2296,
+      "f1_earlier": 0.2296,
+      "f1_v2": 0.0395,
+      "attacker": 0.0869,
+      "freq_hit": 0.1234,
+      "freq_chance": 0.1108,
+      "freq_excess": 0.0126,
+      "fill": 0.9919,
+      "bytes": 32,
+      "saturated": true
+     }
+    ],
+    "baseline": [
+     1024,
+     4
+    ],
+    "comparisons": {
+     "c1": {
+      "d_f1": -0.0223,
+      "ci_low": -0.1221,
+      "ci_high": 0.0776,
+      "p_holm": 0.9948,
+      "d_attacker": -0.5932,
+      "attacker_ci_low": -0.8052,
+      "attacker_ci_high": -0.3812
+     },
+     "c2": {
+      "d_f1": -0.0113,
+      "ci_low": -0.0532,
+      "ci_high": 0.0307,
+      "p_holm": 0.9948,
+      "d_attacker": -0.5033,
+      "attacker_ci_low": -0.5602,
+      "attacker_ci_high": -0.4464
+     }
+    },
+    "selections": [
+     {
+      "profile": "(256, 10)",
+      "count": 4
+     },
+     {
+      "profile": "(256, 2)",
+      "count": 1
+     }
+    ],
+    "pareto": [
+     "(256,30) F1 0.2296 E2 0.0869",
+     "(256,10) F1 0.8458 E2 0.3731",
+     "(256,2) F1 0.8694 E2 0.4863",
+     "(512,2) F1 0.8721 E2 0.7568",
+     "(1024,4) F1 0.8807 E2 0.9897"
+    ],
+    "hypotheses": [
+     {
+      "id": "H1",
+      "text": "Smaller filter, harder to attack",
+      "models": [
+       {
+        "model": "E2",
+        "status": "yes",
+        "word": "Yes",
+        "note": "Lower at every k as l falls 1024 \u2192 512 \u2192 256 (all 12 profiles); (1024,4) 0.99 \u2192 (256,4) 0.55"
+       },
+       {
+        "model": "Dictionary",
+        "status": "partly",
+        "word": "Differs by attack",
+        "note": "A1 never rises as l falls, at every k; the 1024 \u2192 256 drop is at most 0.041 for k \u2264 10 and 0.744 at k = 30. A2 equality rises at one or more steps as l falls at k = 2, 4, 10, 30 (largest single rise 0.0031), and falls to 0.458 at (256,30). A2 nearest stays at least 0.999 for k \u2264 10 at every l and falls to 0.478 at (256,30)."
+       },
+       {
+        "model": "Frequency",
+        "status": "no",
+        "word": "Not shown",
+        "note": "No consistent fall: mean excess rises at one or more steps as l falls at k = 2, 4, 10, 30; no profile beat chance across rounds"
+       }
+      ]
+     },
+     {
+      "id": "H2",
+      "text": "More hash functions, fuller filter and harder to attack",
+      "models": [
+       {
+        "model": "E2",
+        "status": "partly",
+        "word": "Inverted U",
+        "note": "Fill rises with k; token precision rises, then falls"
+       },
+       {
+        "model": "Dictionary",
+        "status": "partly",
+        "word": "Profile-dependent",
+        "note": "A1 at k = 30: (1024,30) 0.986, (512,30) 0.930, (256,30) 0.242. At l = 1024, A1 is 0.986 for every k"
+       },
+       {
+        "model": "Frequency",
+        "status": "no",
+        "word": "Not shown",
+        "note": "No profile beat chance across rounds"
+       }
+      ]
+     },
+     {
+      "id": "H3",
+      "text": "Privacy costs accuracy; one best balance point",
+      "models": [
+       {
+        "model": "E2",
+        "status": "partly",
+        "word": "Partly",
+        "note": "The setting chosen on tuning data differed between rounds ((256, 10) in 4, (256, 2) in 1)."
+       },
+       {
+        "model": "Dictionary",
+        "status": "no",
+        "word": "Not shown",
+        "note": "Lowest A1 identification: (256,30) 0.242, with F1 0.23; the other 11 profiles 0.930\u20130.986. (256,30) is also the lowest under A2 equality (0.458) and A2 nearest (0.478)"
+       },
+       {
+        "model": "Frequency",
+        "status": "no",
+        "word": "Not shown",
+        "note": "Not applicable without a demonstrated leak"
+       }
+      ],
+      "accuracy": "F1 change: every mean negative (-0.004 to -0.045); every 95% range includes 0"
+     }
+    ],
+    "rounds": 5,
+    "source_report": "FINAL_RQ1_RQ2_SUMMARY.md",
+    "records": 1855,
+    "entities": 149,
+    "followup": {
+     "rounds": 5,
+     "conditions": [
+      {
+       "variant": "description",
+       "noise": 0.15,
+       "primary": true,
+       "c1": {
+        "d_f1": -0.0223,
+        "ci_low": -0.1221,
+        "ci_high": 0.0776
+       },
+       "c2": {
+        "d_f1": -0.0113,
+        "ci_low": -0.0532,
+        "ci_high": 0.0307
+       }
+      },
+      {
+       "variant": "description",
+       "noise": 0.0,
+       "primary": false,
+       "c1": {
+        "d_f1": -0.0045,
+        "ci_low": -0.1327,
+        "ci_high": 0.1238
+       },
+       "c2": {
+        "d_f1": -0.0089,
+        "ci_low": -0.0365,
+        "ci_high": 0.0186
+       }
+      },
+      {
+       "variant": "description",
+       "noise": 0.05,
+       "primary": false,
+       "c1": {
+        "d_f1": -0.0121,
+        "ci_low": -0.1473,
+        "ci_high": 0.1232
+       },
+       "c2": {
+        "d_f1": -0.009,
+        "ci_low": -0.0351,
+        "ci_high": 0.0171
+       }
+      },
+      {
+       "variant": "description",
+       "noise": 0.3,
+       "primary": false,
+       "c1": {
+        "d_f1": -0.0326,
+        "ci_low": -0.1396,
+        "ci_high": 0.0744
+       },
+       "c2": {
+        "d_f1": -0.0108,
+        "ci_low": -0.0728,
+        "ci_high": 0.0511
+       }
+      },
+      {
+       "variant": "all_fields",
+       "noise": 0.15,
+       "primary": false,
+       "c1": {
+        "d_f1": -0.0165,
+        "ci_low": -0.1087,
+        "ci_high": 0.0757
+       },
+       "c2": {
+        "d_f1": -0.0046,
+        "ci_low": -0.0724,
+        "ci_high": 0.0632
+       }
+      }
+     ],
+     "attacks": {
+      "dictionary": {
+       "0.15": {
+        "sizes": {
+         "closed_world": 326.8,
+         "closed_world_min": 297,
+         "closed_world_max": 340,
+         "clean": 132.0,
+         "clean_min": 126,
+         "clean_max": 136
+        },
+        "cells": {
+         "A1_equality|exact": {
+          "unique_correct": 1.0
+         },
+         "A1_equality|bloom_1024_4": {
+          "unique_correct": 0.985768,
+          "diff": -0.014232,
+          "ci_low": -0.100222,
+          "ci_high": 0.071759,
+          "rounds_lower": 2,
+          "rounds_equal": 3,
+          "rounds_higher": 0
+         },
+         "A1_equality|bloom_256_2": {
+          "unique_correct": 0.95819,
+          "diff": -0.04181,
+          "ci_low": -0.118614,
+          "ci_high": 0.034993,
+          "rounds_lower": 5,
+          "rounds_equal": 0,
+          "rounds_higher": 0
+         },
+         "A1_equality|bloom_256_30": {
+          "unique_correct": 0.241528
+         },
+         "A1_equality|bloom_512_30": {
+          "unique_correct": 0.930272
+         },
+         "A2_equality|exact": {
+          "unique_correct": 0.85428
+         },
+         "A2_equality|bloom_1024_4": {
+          "unique_correct": 0.855055,
+          "diff": 0.000776,
+          "ci_low": -0.003882,
+          "ci_high": 0.005433,
+          "rounds_lower": 0,
+          "rounds_equal": 3,
+          "rounds_higher": 2
+         },
+         "A2_equality|bloom_256_2": {
+          "unique_correct": 0.856949,
+          "diff": 0.002669,
+          "ci_low": -0.001626,
+          "ci_high": 0.006965,
+          "rounds_lower": 0,
+          "rounds_equal": 0,
+          "rounds_higher": 5
+         },
+         "A2_equality|bloom_256_30": {
+          "unique_correct": 0.458024
+         },
+         "A2_equality|bloom_512_30": {
+          "unique_correct": 0.855094
+         },
+         "A2_nearest|bloom_1024_4": {
+          "unique_correct": 1.0,
+          "diff": 0.14572,
+          "ci_low": 0.115134,
+          "ci_high": 0.176306,
+          "rounds_lower": 0,
+          "rounds_equal": 0,
+          "rounds_higher": 5
+         },
+         "A2_nearest|bloom_256_2": {
+          "unique_correct": 1.0,
+          "diff": 0.14572,
+          "ci_low": 0.115134,
+          "ci_high": 0.176306,
+          "rounds_lower": 0,
+          "rounds_equal": 0,
+          "rounds_higher": 5
+         },
+         "A2_nearest|bloom_256_30": {
+          "unique_correct": 0.477517
+         },
+         "A2_nearest|bloom_512_30": {
+          "unique_correct": 0.994372
+         }
+        }
+       },
+       "0.0": {
+        "sizes": {
+         "closed_world": 132.0,
+         "closed_world_min": 126,
+         "closed_world_max": 136,
+         "clean": 132.0,
+         "clean_min": 126,
+         "clean_max": 136
+        },
+        "cells": {
+         "A1_equality|exact": {
+          "unique_correct": 1.0
+         },
+         "A1_equality|bloom_1024_4": {
+          "unique_correct": 1.0,
+          "diff": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "rounds_lower": 0,
+          "rounds_equal": 5,
+          "rounds_higher": 0
+         },
+         "A1_equality|bloom_256_2": {
+          "unique_correct": 1.0,
+          "diff": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "rounds_lower": 0,
+          "rounds_equal": 5,
+          "rounds_higher": 0
+         },
+         "A1_equality|bloom_256_30": {
+          "unique_correct": 0.502105
+         },
+         "A1_equality|bloom_512_30": {
+          "unique_correct": 0.995305
+         },
+         "A2_equality|exact": {
+          "unique_correct": 1.0
+         },
+         "A2_equality|bloom_1024_4": {
+          "unique_correct": 1.0,
+          "diff": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "rounds_lower": 0,
+          "rounds_equal": 5,
+          "rounds_higher": 0
+         },
+         "A2_equality|bloom_256_2": {
+          "unique_correct": 1.0,
+          "diff": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "rounds_lower": 0,
+          "rounds_equal": 5,
+          "rounds_higher": 0
+         },
+         "A2_equality|bloom_256_30": {
+          "unique_correct": 0.502105
+         },
+         "A2_equality|bloom_512_30": {
+          "unique_correct": 0.995305
+         },
+         "A2_nearest|bloom_1024_4": {
+          "unique_correct": 1.0,
+          "diff": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "rounds_lower": 0,
+          "rounds_equal": 5,
+          "rounds_higher": 0
+         },
+         "A2_nearest|bloom_256_2": {
+          "unique_correct": 1.0,
+          "diff": 0.0,
+          "ci_low": 0.0,
+          "ci_high": 0.0,
+          "rounds_lower": 0,
+          "rounds_equal": 5,
+          "rounds_higher": 0
+         },
+         "A2_nearest|bloom_256_30": {
+          "unique_correct": 0.502105
+         },
+         "A2_nearest|bloom_512_30": {
+          "unique_correct": 0.995305
+         }
+        }
+       }
+      },
+      "frequency": {
+       "mean_excess": 0.0066,
+       "max_excess": 0.0126,
+       "max_profile": "(256,30)",
+       "below_chance": [
+        "(256,10)"
+       ],
+       "any_beats_chance": false,
+       "within_round_by_l": {
+        "256": 0,
+        "512": 0,
+        "1024": 5
+       }
+      },
+      "oracle": {
+       "record_level": 0.227922,
+       "most_frequent_baseline": 0.023594,
+       "token_level": 0.093708,
+       "token_chance": 0.005067,
+       "bloom_max_token_excess": 0.0067
+      },
+      "sensitivity": {
+       "min_abs": -0.004467,
+       "max_abs": -0.04503,
+       "all_negative": true,
+       "all_ci_include_0": true
+      }
+     },
+     "source_report": "FINAL_RQ1_RQ2_SUMMARY.md"
+    }
+   },
+   {
+    "key": "fda_ndc",
+    "label": "FDA NDC drug products",
+    "role": "Second dataset check",
+    "cells": [
+     {
+      "l": 1024,
+      "k": 2,
+      "f1": 0.841,
+      "f1_earlier": 0.8126,
+      "f1_v2": 0.8838,
+      "attacker": 0.8961,
+      "freq_hit": 0.0077,
+      "freq_chance": 0.0025,
+      "freq_excess": 0.0053,
+      "fill": 0.0784,
+      "bytes": 128,
+      "saturated": false
+     },
+     {
+      "l": 1024,
+      "k": 4,
+      "f1": 0.8493,
+      "f1_earlier": 0.8157,
+      "f1_v2": 0.8842,
+      "attacker": 0.9889,
+      "freq_hit": 0.0085,
+      "freq_chance": 0.0041,
+      "freq_excess": 0.0044,
+      "fill": 0.15,
+      "bytes": 128,
+      "saturated": false
+     },
+     {
+      "l": 1024,
+      "k": 10,
+      "f1": 0.8478,
+      "f1_earlier": 0.8212,
+      "f1_v2": 0.8336,
+      "attacker": 0.9981,
+      "freq_hit": 0.0113,
+      "freq_chance": 0.0097,
+      "freq_excess": 0.0016,
+      "fill": 0.3294,
+      "bytes": 128,
+      "saturated": false
+     },
+     {
+      "l": 1024,
+      "k": 30,
+      "f1": 0.8166,
+      "f1_earlier": 0.7628,
+      "f1_v2": 0.7611,
+      "attacker": 0.9747,
+      "freq_hit": 0.0326,
+      "freq_chance": 0.0289,
+      "freq_excess": 0.0037,
+      "fill": 0.6854,
+      "bytes": 128,
+      "saturated": false
+     },
+     {
+      "l": 512,
+      "k": 2,
+      "f1": 0.8278,
+      "f1_earlier": 0.8023,
+      "f1_v2": 0.8738,
+      "attacker": 0.709,
+      "freq_hit": 0.0075,
+      "freq_chance": 0.0041,
+      "freq_excess": 0.0034,
+      "fill": 0.1504,
+      "bytes": 64,
+      "saturated": false
+     },
+     {
+      "l": 512,
+      "k": 4,
+      "f1": 0.8332,
+      "f1_earlier": 0.8285,
+      "f1_v2": 0.8401,
+      "attacker": 0.8955,
+      "freq_hit": 0.0094,
+      "freq_chance": 0.0078,
+      "freq_excess": 0.0016,
+      "fill": 0.2759,
+      "bytes": 64,
+      "saturated": false
+     },
+     {
+      "l": 512,
+      "k": 10,
+      "f1": 0.8539,
+      "f1_earlier": 0.7582,
+      "f1_v2": 0.8412,
+      "attacker": 0.9145,
+      "freq_hit": 0.0207,
+      "freq_chance": 0.0194,
+      "freq_excess": 0.0013,
+      "fill": 0.5442,
+      "bytes": 64,
+      "saturated": false
+     },
+     {
+      "l": 512,
+      "k": 30,
+      "f1": 0.6225,
+      "f1_earlier": 0.5982,
+      "f1_v2": 0.2929,
+      "attacker": 0.5616,
+      "freq_hit": 0.0598,
+      "freq_chance": 0.057,
+      "freq_excess": 0.0028,
+      "fill": 0.8897,
+      "bytes": 64,
+      "saturated": false
+     },
+     {
+      "l": 256,
+      "k": 2,
+      "f1": 0.8062,
+      "f1_earlier": 0.7976,
+      "f1_v2": 0.8295,
+      "attacker": 0.4236,
+      "freq_hit": 0.0086,
+      "freq_chance": 0.0078,
+      "freq_excess": 0.0008,
+      "fill": 0.275,
+      "bytes": 32,
+      "saturated": false
+     },
+     {
+      "l": 256,
+      "k": 4,
+      "f1": 0.8352,
+      "f1_earlier": 0.7964,
+      "f1_v2": 0.8202,
+      "attacker": 0.5286,
+      "freq_hit": 0.0242,
+      "freq_chance": 0.0155,
+      "freq_excess": 0.0087,
+      "fill": 0.4717,
+      "bytes": 32,
+      "saturated": false
+     },
+     {
+      "l": 256,
+      "k": 10,
+      "f1": 0.7217,
+      "f1_earlier": 0.6684,
+      "f1_v2": 0.6765,
+      "attacker": 0.4042,
+      "freq_hit": 0.043,
+      "freq_chance": 0.0384,
+      "freq_excess": 0.0046,
+      "fill": 0.7842,
+      "bytes": 32,
+      "saturated": false
+     },
+     {
+      "l": 256,
+      "k": 30,
+      "f1": 0.2275,
+      "f1_earlier": 0.2275,
+      "f1_v2": 0.0249,
+      "attacker": 0.0832,
+      "freq_hit": 0.107,
+      "freq_chance": 0.1109,
+      "freq_excess": -0.0039,
+      "fill": 0.9838,
+      "bytes": 32,
+      "saturated": true
+     }
+    ],
+    "baseline": [
+     1024,
+     4
+    ],
+    "comparisons": {
+     "c1": {
+      "d_f1": -0.0431,
+      "ci_low": -0.2454,
+      "ci_high": 0.1592,
+      "p_holm": 1.0,
+      "d_attacker": -0.5653,
+      "attacker_ci_low": -0.6365,
+      "attacker_ci_high": -0.494
+     },
+     "c2": {
+      "d_f1": -0.0431,
+      "ci_low": -0.2454,
+      "ci_high": 0.1592,
+      "p_holm": 1.0,
+      "d_attacker": -0.5653,
+      "attacker_ci_low": -0.6365,
+      "attacker_ci_high": -0.494
+     }
+    },
+    "selections": [
+     {
+      "profile": "(256, 2)",
+      "count": 5
+     }
+    ],
+    "pareto": [
+     "(256,30) F1 0.2275 E2 0.0832",
+     "(256,10) F1 0.7217 E2 0.4042",
+     "(256,2) F1 0.8062 E2 0.4236",
+     "(256,4) F1 0.8352 E2 0.5286",
+     "(1024,2) F1 0.8410 E2 0.8961",
+     "(512,10) F1 0.8539 E2 0.9145"
+    ],
+    "hypotheses": [
+     {
+      "id": "H1",
+      "text": "Smaller filter, harder to attack",
+      "models": [
+       {
+        "model": "E2",
+        "status": "yes",
+        "word": "Yes",
+        "note": "Lower at every k as l falls 1024 \u2192 512 \u2192 256 (all 12 profiles); (1024,4) 0.99 \u2192 (256,4) 0.53"
+       },
+       {
+        "model": "Dictionary",
+        "status": "partly",
+        "word": "Differs by attack",
+        "note": "A1 never rises as l falls, at every k; the 1024 \u2192 256 drop is at most 0.030 for k \u2264 10 and 0.516 at k = 30. A2 equality rises at one or more steps as l falls at k = 2, 4, 10 (largest single rise 0.0006), and falls to 0.504 at (256,30). A2 nearest stays at least 0.947 for k \u2264 10 at every l and falls to 0.537 at (256,30); at k = 10 it rises by 0.0004 at one step."
+       },
+       {
+        "model": "Frequency",
+        "status": "no",
+        "word": "Not shown",
+        "note": "No consistent fall: mean excess rises at one or more steps as l falls at k = 4, 10; no profile beat chance across rounds"
+       }
+      ]
+     },
+     {
+      "id": "H2",
+      "text": "More hash functions, fuller filter and harder to attack",
+      "models": [
+       {
+        "model": "E2",
+        "status": "partly",
+        "word": "Inverted U",
+        "note": "Fill rises with k; token precision rises, then falls"
+       },
+       {
+        "model": "Dictionary",
+        "status": "partly",
+        "word": "Profile-dependent",
+        "note": "A1 at k = 30: (1024,30) 0.944, (512,30) 0.907, (256,30) 0.428. At l = 1024, A1 is 0.941\u20130.944 for every k"
+       },
+       {
+        "model": "Frequency",
+        "status": "no",
+        "word": "Not shown",
+        "note": "No profile beat chance across rounds"
+       }
+      ]
+     },
+     {
+      "id": "H3",
+      "text": "Privacy costs accuracy; one best balance point",
+      "models": [
+       {
+        "model": "E2",
+        "status": "partly",
+        "word": "Partly",
+        "note": "(256, 2) was chosen in all 5 rounds; with one dataset and 5 overlapping rounds this is not a demonstrated optimum."
+       },
+       {
+        "model": "Dictionary",
+        "status": "no",
+        "word": "Not shown",
+        "note": "Lowest A1 identification: (256,30) 0.428, with F1 0.23; the other 11 profiles 0.907\u20130.944. (256,30) is also the lowest under A2 equality (0.504) and A2 nearest (0.537)"
+       },
+       {
+        "model": "Frequency",
+        "status": "no",
+        "word": "Not shown",
+        "note": "Not applicable without a demonstrated leak"
+       }
+      ],
+      "accuracy": "F1 change: every mean negative (-0.004 to -0.045); every 95% range includes 0"
+     }
+    ],
+    "rounds": 5,
+    "source_report": "FINAL_RQ1_RQ2_SUMMARY.md",
+    "records": 2267,
+    "entities": 300,
+    "followup": {
+     "rounds": 5,
+     "conditions": [
+      {
+       "variant": "description",
+       "noise": 0.15,
+       "primary": true,
+       "c1": {
+        "d_f1": -0.0431,
+        "ci_low": -0.2454,
+        "ci_high": 0.1592
+       },
+       "c2": {
+        "d_f1": -0.0431,
+        "ci_low": -0.2454,
+        "ci_high": 0.1592
+       }
+      },
+      {
+       "variant": "description",
+       "noise": 0.0,
+       "primary": false,
+       "c1": {
+        "d_f1": -0.045,
+        "ci_low": -0.2711,
+        "ci_high": 0.1811
+       },
+       "c2": {
+        "d_f1": -0.045,
+        "ci_low": -0.2711,
+        "ci_high": 0.1811
+       }
+      },
+      {
+       "variant": "description",
+       "noise": 0.05,
+       "primary": false,
+       "c1": {
+        "d_f1": -0.0445,
+        "ci_low": -0.2573,
+        "ci_high": 0.1682
+       },
+       "c2": {
+        "d_f1": -0.0445,
+        "ci_low": -0.2573,
+        "ci_high": 0.1682
+       }
+      },
+      {
+       "variant": "description",
+       "noise": 0.3,
+       "primary": false,
+       "c1": {
+        "d_f1": -0.0445,
+        "ci_low": -0.2637,
+        "ci_high": 0.1748
+       },
+       "c2": {
+        "d_f1": -0.0445,
+        "ci_low": -0.2637,
+        "ci_high": 0.1748
+       }
+      },
+      {
+       "variant": "all_fields",
+       "noise": 0.15,
+       "primary": false,
+       "c1": {
+        "d_f1": -0.0345,
+        "ci_low": -0.2183,
+        "ci_high": 0.1494
+       },
+       "c2": {
+        "d_f1": -0.0345,
+        "ci_low": -0.2183,
+        "ci_high": 0.1494
+       }
+      }
+     ],
+     "attacks": {
+      "dictionary": {
+       "0.15": {
+        "sizes": {
+         "closed_world": 876.2,
+         "closed_world_min": 871,
+         "closed_world_max": 883,
+         "clean": 684.8,
+         "clean_min": 673,
+         "clean_max": 699
+        },
+        "cells": {
+         "A1_equality|exact": {
+          "unique_correct": 1.0
+         },
+         "A1_equality|bloom_1024_4": {
+          "unique_correct": 0.942904,
+          "diff": -0.057096,
+          "ci_low": -0.142688,
+          "ci_high": 0.028496,
+          "rounds_lower": 5,
+          "rounds_equal": 0,
+          "rounds_higher": 0
+         },
+         "A1_equality|bloom_256_2": {
+          "unique_correct": 0.92839,
+          "diff": -0.07161,
+          "ci_low": -0.158244,
+          "ci_high": 0.015024,
+          "rounds_lower": 5,
+          "rounds_equal": 0,
+          "rounds_higher": 0
+         },
+         "A1_equality|bloom_256_30": {
+          "unique_correct": 0.42794
+         },
+         "A1_equality|bloom_512_30": {
+          "unique_correct": 0.907065
+         },
+         "A2_equality|exact": {
+          "unique_correct": 0.849996
+         },
+         "A2_equality|bloom_1024_4": {
+          "unique_correct": 0.815852,
+          "diff": -0.034144,
+          "ci_low": -0.073193,
+          "ci_high": 0.004905,
+          "rounds_lower": 5,
+          "rounds_equal": 0,
+          "rounds_higher": 0
+         },
+         "A2_equality|bloom_256_2": {
+          "unique_correct": 0.81667,
+          "diff": -0.033326,
+          "ci_low": -0.070829,
+          "ci_high": 0.004176,
+          "rounds_lower": 5,
+          "rounds_equal": 0,
+          "rounds_higher": 0
+         },
+         "A2_equality|bloom_256_30": {
+          "unique_correct": 0.504299
+         },
+         "A2_equality|bloom_512_30": {
+          "unique_correct": 0.810169
+         },
+         "A2_nearest|bloom_1024_4": {
+          "unique_correct": 0.957125,
+          "diff": 0.107128,
+          "ci_low": 0.073585,
+          "ci_high": 0.140672,
+          "rounds_lower": 0,
+          "rounds_equal": 0,
+          "rounds_higher": 5
+         },
+         "A2_nearest|bloom_256_2": {
+          "unique_correct": 0.955252,
+          "diff": 0.105255,
+          "ci_low": 0.072368,
+          "ci_high": 0.138143,
+          "rounds_lower": 0,
+          "rounds_equal": 0,
+          "rounds_higher": 5
+         },
+         "A2_nearest|bloom_256_30": {
+          "unique_correct": 0.53729
+         },
+         "A2_nearest|bloom_512_30": {
+          "unique_correct": 0.939678
+         }
+        }
+       },
+       "0.0": {
+        "sizes": {
+         "closed_world": 684.8,
+         "closed_world_min": 673,
+         "closed_world_max": 699,
+         "clean": 684.8,
+         "clean_min": 673,
+         "clean_max": 699
+        },
+        "cells": {
+         "A1_equality|exact": {
+          "unique_correct": 1.0
+         },
+         "A1_equality|bloom_1024_4": {
+          "unique_correct": 0.957496,
+          "diff": -0.042504,
+          "ci_low": -0.089733,
+          "ci_high": 0.004724,
+          "rounds_lower": 5,
+          "rounds_equal": 0,
+          "rounds_higher": 0
+         },
+         "A1_equality|bloom_256_2": {
+          "unique_correct": 0.956009,
+          "diff": -0.043991,
+          "ci_low": -0.08905,
+          "ci_high": 0.001069,
+          "rounds_lower": 5,
+          "rounds_equal": 0,
+          "rounds_higher": 0
+         },
+         "A1_equality|bloom_256_30": {
+          "unique_correct": 0.567867
+         },
+         "A1_equality|bloom_512_30": {
+          "unique_correct": 0.941203
+         },
+         "A2_equality|exact": {
+          "unique_correct": 1.0
+         },
+         "A2_equality|bloom_1024_4": {
+          "unique_correct": 0.957496,
+          "diff": -0.042504,
+          "ci_low": -0.089733,
+          "ci_high": 0.004724,
+          "rounds_lower": 5,
+          "rounds_equal": 0,
+          "rounds_higher": 0
+         },
+         "A2_equality|bloom_256_2": {
+          "unique_correct": 0.956009,
+          "diff": -0.043991,
+          "ci_low": -0.08905,
+          "ci_high": 0.001069,
+          "rounds_lower": 5,
+          "rounds_equal": 0,
+          "rounds_higher": 0
+         },
+         "A2_equality|bloom_256_30": {
+          "unique_correct": 0.567867
+         },
+         "A2_equality|bloom_512_30": {
+          "unique_correct": 0.941203
+         },
+         "A2_nearest|bloom_1024_4": {
+          "unique_correct": 0.957496,
+          "diff": -0.042504,
+          "ci_low": -0.089733,
+          "ci_high": 0.004724,
+          "rounds_lower": 5,
+          "rounds_equal": 0,
+          "rounds_higher": 0
+         },
+         "A2_nearest|bloom_256_2": {
+          "unique_correct": 0.956009,
+          "diff": -0.043991,
+          "ci_low": -0.08905,
+          "ci_high": 0.001069,
+          "rounds_lower": 5,
+          "rounds_equal": 0,
+          "rounds_higher": 0
+         },
+         "A2_nearest|bloom_256_30": {
+          "unique_correct": 0.567867
+         },
+         "A2_nearest|bloom_512_30": {
+          "unique_correct": 0.941203
+         }
+        }
+       }
+      },
+      "frequency": {
+       "mean_excess": 0.0029,
+       "max_excess": 0.0087,
+       "max_profile": "(256,4)",
+       "below_chance": [
+        "(256,30)"
+       ],
+       "any_beats_chance": false,
+       "within_round_by_l": {
+        "256": 0,
+        "512": 0,
+        "1024": 2
+       }
+      },
+      "oracle": {
+       "record_level": 0.161457,
+       "most_frequent_baseline": 0.018125,
+       "token_level": 0.034129,
+       "token_chance": 0.001979,
+       "bloom_max_token_excess": 0.0067
+      },
+      "sensitivity": {
+       "min_abs": -0.004467,
+       "max_abs": -0.04503,
+       "all_negative": true,
+       "all_ci_include_0": true
+      }
+     },
+     "source_report": "FINAL_RQ1_RQ2_SUMMARY.md"
+    }
+   }
+  ]
+ }
+}
