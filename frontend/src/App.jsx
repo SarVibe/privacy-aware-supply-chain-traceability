@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   JsonRpcProvider,
+  keccak256,
+  solidityPackedKeccak256,
   toBeHex,
   zeroPadValue
 } from "ethers";
@@ -15,15 +17,18 @@ import {
 } from "./contract.js";
 import {
   calculateCommitment,
-  createDiceSimilarity,
+  createDiceSimilarityDetails,
+  decodeQgramBitPositions,
   DOSAGE_FORMS,
+  encodeQgramBitPositionGroups,
   formatPrice,
   productCircuitInput,
-  productQgramHashes
+  productQgramBitPositionGroups,
+  QGRAM_BLOOM_FILTER_SIZE,
+  uniqueBitPositions
 } from "./product.js";
 import {
   createProductProof,
-  GROTH16_CIRCUIT_DOMAIN_SIZE,
   solidityProof
 } from "./zkp.js";
 import { CSV_HEADERS, parseProductsCsv } from "./csv.mjs";
@@ -39,9 +44,12 @@ const EMPTY_PRODUCT = {
 const BATCH_SIZES = [2, 5, 10, 20, 50];
 const MAX_CSV_ROWS = 200_000;
 const MAX_CSV_FILE_SIZE_BYTES = 100_000_000;
-const MAX_PRODUCT_QGRAMS = 256;
 const QGRAM_BLOCKS_PER_SCREEN_CALL = 16;
+const TEMP_VERIFICATION_GAS_LIMIT = 10_000_000n;
+const VERIFICATION_GAS_LIMIT_ERROR = "Gas limit exceeded (10,000,000 gas).";
 const COMMITMENT_PAGE_SIZE = 100;
+const BLOOM_PROBE_COUNT = 3;
+const COMMITMENT_BLOOM_BITS = 2048;
 
 function bytes32(value) {
   return zeroPadValue(toBeHex(value), 32);
@@ -49,6 +57,22 @@ function bytes32(value) {
 
 function minimumBlockQueryOverlap(queryCount, thresholdPercent) {
   return Math.ceil(queryCount * thresholdPercent / 100);
+}
+
+function bloomBitIndex(hash, filterSize) {
+  return Number(BigInt(hash) % BigInt(filterSize));
+}
+
+function commitmentBloomBitPositions(commitment) {
+  return [
+    bloomBitIndex(keccak256(commitment), COMMITMENT_BLOOM_BITS),
+    ...[1, 2].map((seed) =>
+      bloomBitIndex(
+        solidityPackedKeccak256(["bytes32", "uint8"], [commitment, seed]),
+        COMMITMENT_BLOOM_BITS
+      )
+    )
+  ];
 }
 
 function contiguousBlockRanges(blockNumbers) {
@@ -70,48 +94,78 @@ function contiguousBlockRanges(blockNumbers) {
   return ranges;
 }
 
+async function traceContractCallGas(provider, contract, from, functionName, args) {
+  const transaction = {
+    to: contract.target,
+    from,
+    data: contract.interface.encodeFunctionData(functionName, args),
+    gas: toBeHex(TEMP_VERIFICATION_GAS_LIMIT)
+  };
+  const trace = await provider.send("debug_traceCall", [
+    transaction,
+    "latest",
+    {
+      disableMemory: true,
+      disableStorage: true,
+      disableStack: true
+    }
+  ]);
+  if (trace?.failed) {
+    throw new Error(trace.error || `The EVM trace for ${functionName} failed.`);
+  }
+  if (trace?.gas === undefined) {
+    throw new Error(`The EVM trace for ${functionName} did not include gas data.`);
+  }
+  return { gas: BigInt(trace.gas) };
+}
+
+async function tryTraceContractCallGas(provider, contract, from, functionName, args) {
+  try {
+    return await traceContractCallGas(provider, contract, from, functionName, args);
+  } catch (error) {
+    return {
+      gas: null,
+      error: errorMessage(error)
+    };
+  }
+}
+
 function errorMessage(error) {
   return error?.shortMessage || error?.reason || error?.message || "Unexpected error";
 }
 
-function startMemoryMonitor() {
-  const getUsedHeapBytes = () => performance.memory?.usedJSHeapSize ?? null;
-  const initialUsedHeapBytes = getUsedHeapBytes();
-  let peakAdditionalHeapBytes = initialUsedHeapBytes === null ? null : 0;
-  const interval = setInterval(() => {
-    const usedHeapBytes = getUsedHeapBytes();
-    if (usedHeapBytes !== null && initialUsedHeapBytes !== null) {
-      peakAdditionalHeapBytes = Math.max(
-        peakAdditionalHeapBytes ?? 0,
-        usedHeapBytes - initialUsedHeapBytes
-      );
-    }
-  }, 50);
+function isGasLimitExceededError(error) {
+  const messages = [
+    error?.message,
+    error?.shortMessage,
+    error?.info?.error?.message,
+    error?.error?.message,
+    error?.cause?.message
+  ].filter((message) => typeof message === "string");
+  return messages.some((message) =>
+    /out[\s_-]*of[\s_-]*gas|gas limit|gas required exceeds|exceeds (the )?(gas|allowance)|intrinsic gas too low|ran out of gas/i.test(message)
+  );
+}
 
-  return () => {
-    clearInterval(interval);
-    const usedHeapBytes = getUsedHeapBytes();
-    if (usedHeapBytes !== null && initialUsedHeapBytes !== null) {
-      peakAdditionalHeapBytes = Math.max(
-        peakAdditionalHeapBytes ?? 0,
-        usedHeapBytes - initialUsedHeapBytes
-      );
-    }
-    return peakAdditionalHeapBytes === null
-      ? null
-      : (peakAdditionalHeapBytes / (1024 * 1024)).toFixed(2);
-  };
+function verificationErrorMessage(error) {
+  if (isGasLimitExceededError(error)) {
+    return VERIFICATION_GAS_LIMIT_ERROR;
+  }
+  return errorMessage(error);
 }
 
 function logVerificationError(method, stage, error) {
   const rpcError = error?.info?.error || error?.error || error?.cause;
+  const displayMessage = verificationErrorMessage(error);
+  const gasLimitExceeded = displayMessage === VERIFICATION_GAS_LIMIT_ERROR;
   console.error("[PharmaChain] Verification failed", {
     method,
     stage,
     code: error?.code,
-    shortMessage: error?.shortMessage,
+    shortMessage: gasLimitExceeded ? displayMessage : error?.shortMessage,
     reason: error?.reason,
-    message: error?.message,
+    message: displayMessage,
+    originalMessage: error?.message,
     rpcCode: rpcError?.code,
     rpcMessage: rpcError?.message,
     revertData: typeof error?.data === "string"
@@ -165,20 +219,20 @@ function ProductFields({ value, onChange, includePrice = true }) {
   return (
     <div className="form-grid">
       <label>
-        Product name <small>1–31 UTF-8 bytes</small>
+        Product name <small>1–62 UTF-8 bytes</small>
         <input
           required
-          maxLength={31}
+          maxLength={62}
           value={value.productName}
           onChange={update("productName")}
           placeholder="e.g. Paracetamol"
         />
       </label>
       <label>
-        Manufacturer name <small>1–31 UTF-8 bytes</small>
+        Manufacturer name <small>1–62 UTF-8 bytes</small>
         <input
           required
-          maxLength={31}
+          maxLength={62}
           value={value.manufacturerName}
           onChange={update("manufacturerName")}
           placeholder="e.g. Northstar Labs"
@@ -284,6 +338,8 @@ function App() {
   const [ledgerPage, setLedgerPage] = useState(0);
   const [ledgerPageTotal, setLedgerPageTotal] = useState(0);
   const [ledgerProducts, setLedgerProducts] = useState([]);
+  const [ledgerBloomDetails, setLedgerBloomDetails] = useState({});
+  const [expandedLedgerBloomCommitment, setExpandedLedgerBloomCommitment] = useState("");
   const [csvFailures, setCsvFailures] = useState([]);
   const [verifyProduct, setVerifyProduct] = useState(EMPTY_PRODUCT);
   const [verification, setVerification] = useState(null);
@@ -291,6 +347,7 @@ function App() {
   const [adminAddress, setAdminAddress] = useState("");
   const [adminRole, setAdminRole] = useState("1");
   const [fuzzyThreshold, setFuzzyThreshold] = useState(90);
+  const [fuzzyThresholdConfigured, setFuzzyThresholdConfigured] = useState(false);
   const [selectedFuzzyThreshold, setSelectedFuzzyThreshold] = useState("90");
   const [batchStatus, setBatchStatus] = useState({
     minimumTransactions: 10,
@@ -387,6 +444,58 @@ function App() {
     setLedgerProducts(records.filter((record) => record.exists).reverse());
   }, [contract, ledgerPage]);
 
+  async function toggleLedgerBloomDetails(item) {
+    const key = item.commitment.toLowerCase();
+    if (expandedLedgerBloomCommitment === key) {
+      setExpandedLedgerBloomCommitment("");
+      return;
+    }
+
+    setExpandedLedgerBloomCommitment(key);
+    if (ledgerBloomDetails[key] && !ledgerBloomDetails[key].error) return;
+
+    const commitmentBitPositions = commitmentBloomBitPositions(item.commitment);
+    setLedgerBloomDetails((previous) => ({
+      ...previous,
+      [key]: { loading: true, commitmentBitPositions }
+    }));
+    try {
+      const logs = await contract.queryFilter(
+        contract.filters.ProductQgramBitPositions(item.commitment),
+        item.createdBlock,
+        item.createdBlock
+      );
+      if (logs.length > 1) {
+        throw new Error(`Expected one q-gram event for this product, found ${logs.length}.`);
+      }
+
+      const log = logs[0];
+      const allQgramBitPositions = log
+        ? decodeQgramBitPositions(log.args.bitPositions)
+        : [];
+      const bitPositions = uniqueBitPositions(allQgramBitPositions);
+      setLedgerBloomDetails((previous) => ({
+        ...previous,
+        [key]: {
+          loading: false,
+          commitmentBitPositions,
+          bitPositions,
+          qgramCount: allQgramBitPositions.length / BLOOM_PROBE_COUNT,
+          transactionHash: log?.transactionHash || ""
+        }
+      }));
+    } catch (caught) {
+      setLedgerBloomDetails((previous) => ({
+        ...previous,
+        [key]: {
+          loading: false,
+          commitmentBitPositions,
+          error: errorMessage(caught)
+        }
+      }));
+    }
+  }
+
   const applySession = useCallback(async (profile) => {
     setUsername(profile.username);
     setAccount(profile.address);
@@ -397,6 +506,7 @@ function App() {
       const activeFuzzyThreshold = await contract.fuzzyThresholdPercent();
       setFuzzyThreshold(Number(activeFuzzyThreshold));
       setSelectedFuzzyThreshold(String(activeFuzzyThreshold));
+      setFuzzyThresholdConfigured(await contract.fuzzyThresholdConfigured());
       await loadProducts(contract);
     }
   }, [contract, loadProducts]);
@@ -580,6 +690,7 @@ function App() {
     if (result && !result.pending) {
       setFuzzyThreshold(threshold);
       setSelectedFuzzyThreshold(String(threshold));
+      setFuzzyThresholdConfigured(true);
     }
   }
 
@@ -621,10 +732,12 @@ function App() {
       const circuitInput = productCircuitInput(product);
       const commitment = await calculateCommitment(circuitInput);
       const digest = bytes32(commitment);
-      const qgramHashes = productQgramHashes(product);
+      const qgramBitPositions = encodeQgramBitPositionGroups(
+        productQgramBitPositionGroups(product)
+      );
       const result = await postJson("/api/transactions", {
         operation: "registerProduct",
-        arguments: { commitment: digest, qgramHashes }
+        arguments: { commitment: digest, qgramBitPositions }
       });
       setNotice(
         result.pending
@@ -702,7 +815,9 @@ function App() {
           const circuitInput = productCircuitInput(csvProduct);
           const commitment = await calculateCommitment(circuitInput);
           const digest = bytes32(commitment);
-          const qgramHashes = productQgramHashes(csvProduct);
+          const qgramBitPositions = encodeQgramBitPositionGroups(
+            productQgramBitPositionGroups(csvProduct)
+          );
           const key = digest.toLowerCase();
           if (fileCommitments.has(key)) {
             failures.push({
@@ -732,7 +847,7 @@ function App() {
             continue;
           }
           fileCommitments.set(key, rowNumber);
-          prepared.push({ digest, qgramHashes, rowNumber, product: csvProduct });
+          prepared.push({ digest, qgramBitPositions, rowNumber, product: csvProduct });
         } catch (caught) {
           failures.push({
             rowNumber,
@@ -749,7 +864,7 @@ function App() {
             operation: "registerProduct",
             arguments: {
               commitment: item.digest,
-              qgramHashes: item.qgramHashes,
+              qgramBitPositions: item.qgramBitPositions,
               csvRowNumber: item.rowNumber
             }
           });
@@ -760,12 +875,16 @@ function App() {
               : `Submitted ${submittedCount} of ${prepared.length} CSV registration transactions. The batch was confirmed in the local chain.`
           );
         } catch (caught) {
+          const reason = errorMessage(caught);
           failures.push({
             rowNumber: item.rowNumber,
             commitment: item.digest,
-            reason: errorMessage(caught),
+            reason,
             product: item.product
           });
+          setError(
+            `CSV row ${item.rowNumber} failed: ${reason}. The import is continuing; failed-record details will be listed when it finishes.`
+          );
         }
       }
       setCsvFailures(failures);
@@ -820,58 +939,45 @@ function App() {
     setError("");
     setBusy(true);
     const started = performance.now();
-    const stopMemoryMonitor = startMemoryMonitor();
-    let memoryMonitorStopped = false;
     let stage = "Preparing verification input";
     try {
-      const inputPreparationStarted = performance.now();
       const input = productCircuitInput(verifyProduct);
       const commitment = await calculateCommitment(input);
       const digest = bytes32(commitment);
-      const inputPreparationMs = performance.now() - inputPreparationStarted;
       stage = "Reading product commitment";
-      const exactLookupStarted = performance.now();
       const record = await contract.getProduct(digest);
-      const exactLookupMs = performance.now() - exactLookupStarted;
       if (!record.exists) {
         await runFuzzyMatching(
           verifyProduct,
-          started,
           "Bloom-only",
           (nextStage) => { stage = nextStage; },
-          { inputPreparationMs, exactLookupMs }
+          started
         );
         return;
       }
       const blockNumber = Number(record.createdBlock);
       const bloomGroup = Number(record.bloomGroup);
       stage = "Calling mightContain";
-      const bloomScreeningStarted = performance.now();
-      const rpcStarted = performance.now();
-      const result = await contract.mightContain.staticCall(bloomGroup, digest);
-      const rpcLatencyMs = (performance.now() - rpcStarted).toFixed(2);
-      const bloomScreeningMs = (performance.now() - bloomScreeningStarted).toFixed(2);
-      stage = "Estimating mightContain gas";
-      const gasEstimateStarted = performance.now();
-      const gasEstimate = await contract.mightContain.estimateGas(
+      const result = await contract.mightContain.staticCall(
         bloomGroup,
         digest,
-        { from: account }
+        { gasLimit: TEMP_VERIFICATION_GAS_LIMIT }
       );
-      const gasEstimateMs = (performance.now() - gasEstimateStarted).toFixed(2);
       const elapsedMs = (performance.now() - started).toFixed(2);
-      const peakJsHeapMb = stopMemoryMonitor();
-      memoryMonitorStopped = true;
+      stage = "Tracing mightContain execution";
+      const trace = await tryTraceContractCallGas(
+        provider,
+        contract,
+        account,
+        "mightContain",
+        [bloomGroup, digest]
+      );
       recordVerification({
         method: "Bloom-only",
         valid: result,
-        bloomScreeningMs,
-        rpcLatencyMs,
-        gasEstimate: gasEstimate.toString(),
-        gasEstimateMs,
         elapsedMs,
-        peakJsHeapMb,
-        zkpVerificationCount: 0,
+        verificationGas: trace.gas?.toString() ?? null,
+        traceError: trace.error,
         note: result
           ? `Possible Bloom match in group ${bloomGroup} only. This is not exact verification and can be a false positive.`
           : `No match in Bloom filter group ${bloomGroup}.`,
@@ -880,183 +986,208 @@ function App() {
       });
     } catch (caught) {
       logVerificationError("Bloom-only", stage, caught);
-      setError(errorMessage(caught));
+      setError(verificationErrorMessage(caught));
     } finally {
-      if (!memoryMonitorStopped) stopMemoryMonitor();
       setBusy(false);
     }
   }
 
   async function runFuzzyMatching(
     product,
-    started,
     source = "Bloom-only",
     setStage = () => {},
-    initialTimings = {}
+    started
   ) {
-    const stopMemoryMonitor = startMemoryMonitor();
-    let memoryMonitorStopped = false;
-    try {
-      const queryHashingStarted = performance.now();
-      const queryHashes = productQgramHashes(product);
-      const queryHashingMs = performance.now() - queryHashingStarted;
-      if (queryHashes.length === 0) {
-        throw new Error("The entered product details do not produce any character trigrams.");
-      }
+    const queryQgramBitPositionGroups = productQgramBitPositionGroups(product);
+    const queryQgramCount = queryQgramBitPositionGroups.length;
+    if (queryQgramCount === 0) {
+      throw new Error("The entered product details do not produce any character trigrams.");
+    }
+    const queryBitPositions = uniqueBitPositions(
+      queryQgramBitPositionGroups.flat()
+    );
+    const packedQueryBitPositions = encodeQgramBitPositionGroups(
+      queryQgramBitPositionGroups
+    );
+    setStage("Reading fuzzy match threshold");
+    const activeThreshold = Number(await contract.fuzzyThresholdPercent());
+    setFuzzyThreshold(activeThreshold);
+    setSelectedFuzzyThreshold(String(activeThreshold));
+    setStage("Screening q-gram Bloom blocks");
+    const minimumOverlap = minimumBlockQueryOverlap(queryQgramCount, activeThreshold);
+    const candidateBlocks = [];
+    const screeningCalls = [];
+    let totalNodesVisited = 0;
+    let totalBlockCount = 0;
+    for (
+      let firstBlockIndex = 0;
+      firstBlockIndex === 0 || firstBlockIndex < totalBlockCount;
+      firstBlockIndex += QGRAM_BLOCKS_PER_SCREEN_CALL
+    ) {
+      const screeningArgs = [
+        packedQueryBitPositions,
+        minimumOverlap,
+        firstBlockIndex,
+        QGRAM_BLOCKS_PER_SCREEN_CALL
+      ];
+      const screening = await contract.getQgramCandidateBlocks.staticCall(
+        ...screeningArgs,
+        { gasLimit: TEMP_VERIFICATION_GAS_LIMIT }
+      );
+      screeningCalls.push(screeningArgs);
+      totalBlockCount = Number(screening.totalBlocks);
+      totalNodesVisited += Number(screening.nodesVisited);
+      candidateBlocks.push(
+        ...Array.from(screening.candidateBlocks, (blockNumber) => Number(blockNumber))
+      );
+    }
+    const candidateReductionPercent = totalBlockCount > 0
+      ? ((totalBlockCount - candidateBlocks.length) / totalBlockCount) * 100
+      : null;
 
-      setStage("Reading fuzzy match threshold");
-      const thresholdReadStarted = performance.now();
-      const activeThreshold = Number(await contract.fuzzyThresholdPercent());
-      const thresholdReadMs = performance.now() - thresholdReadStarted;
-      setFuzzyThreshold(activeThreshold);
-      setSelectedFuzzyThreshold(String(activeThreshold));
-      setStage("Screening q-gram Bloom blocks");
-      const minimumOverlap = minimumBlockQueryOverlap(queryHashes.length, activeThreshold);
-      const bloomScreeningStarted = performance.now();
-      const candidateBlocks = [];
-      let totalBlockCount = 0;
-      for (
-        let firstBlockIndex = 0;
-        firstBlockIndex === 0 || firstBlockIndex < totalBlockCount;
-        firstBlockIndex += QGRAM_BLOCKS_PER_SCREEN_CALL
-      ) {
-        const screening = await contract.getQgramCandidateBlocks(
-          queryHashes,
-          minimumOverlap,
-          firstBlockIndex,
-          QGRAM_BLOCKS_PER_SCREEN_CALL
-        );
-        totalBlockCount = Number(screening.totalBlocks);
-        candidateBlocks.push(
-          ...Array.from(screening.candidateBlocks, (blockNumber) => Number(blockNumber))
-        );
-      }
-      const bloomScreeningMs = performance.now() - bloomScreeningStarted;
-      const blockComparisonCount = totalBlockCount * queryHashes.length;
+    setStage("Reading product bit positions from candidate blocks");
+    const eventFilter = contract.filters.ProductQgramBitPositions(null, null, null);
+    const events = [];
+    for (const [fromBlock, toBlock] of contiguousBlockRanges(candidateBlocks)) {
+      events.push(
+        ...await contract.queryFilter(eventFilter, fromBlock, toBlock)
+      );
+    }
 
-      setStage("Reading q-gram records from candidate blocks");
-      const eventRetrievalStarted = performance.now();
-      const eventFilter = contract.filters.ProductQgrams(null, null, null);
-      const events = [];
-      for (const [fromBlock, toBlock] of contiguousBlockRanges(candidateBlocks)) {
-        events.push(
-          ...await contract.queryFilter(eventFilter, fromBlock, toBlock)
-        );
-      }
-      const eventRetrievalMs = performance.now() - eventRetrievalStarted;
-
-      const diceStarted = performance.now();
-      const scoreDice = createDiceSimilarity(queryHashes);
-      const scoredProducts = events.map((event) => ({
+    const getDiceDetails = createDiceSimilarityDetails(queryBitPositions);
+    const scoredProducts = events.map((event) => {
+      const bitPositions = uniqueBitPositions(
+        decodeQgramBitPositions(event.args.bitPositions)
+      );
+      const diceDetails = getDiceDetails(bitPositions);
+      return {
         commitment: event.args.commitment,
         bloomGroup: Number(event.args.bloomGroup),
-        score: scoreDice(event.args.qgramHashes)
-      }));
-      const candidateQgramCount = events.reduce(
-        (total, event) => total + event.args.qgramHashes.length,
-        0
-      );
-      const diceScoringMs = performance.now() - diceStarted;
-      const queryComparisonCount = queryHashes.length * events.length;
-      const rankingTerm = events.length > 1
-        ? Math.round(events.length * Math.log2(events.length))
-        : 0;
-      const rankingStarted = performance.now();
-      scoredProducts.sort((left, right) => right.score - left.score);
-      const matches = scoredProducts.filter(
-        (item) => item.score * 100 >= activeThreshold
-      );
-      const rankingMs = performance.now() - rankingStarted;
-      const formatComplexityTerm = (value) => value.toLocaleString("en-US");
-      const complexityTerms = [
-        queryHashes.length,
-        blockComparisonCount,
-        candidateQgramCount,
-        queryComparisonCount,
-        rankingTerm
-      ];
-      const complexitySum = complexityTerms.reduce((total, term) => total + term, 0);
-      const complexityValue = `O(${complexityTerms.map(formatComplexityTerm).join(" + ")}) = O(${formatComplexityTerm(complexitySum)})`;
-      const displayedProducts = (matches.length ? matches : scoredProducts.slice(0, 5))
-        .slice(0, 10);
+        diceDetails,
+        score: diceDetails.score
+      };
+    });
+    scoredProducts.sort((left, right) => right.score - left.score);
+    const matches = scoredProducts.filter(
+      (item) => item.score * 100 >= activeThreshold
+    );
+    const displayedProducts = (matches.length ? matches : scoredProducts.slice(0, 5))
+      .slice(0, 10);
 
-      setStage("Reading fuzzy candidate product details");
-      const productDetailsStarted = performance.now();
-      const fuzzyMatches = await Promise.all(displayedProducts.map(async (item) => {
-        const record = await contract.getProduct(item.commitment);
+    setStage("Reading fuzzy candidate product details");
+    const fuzzyMatches = await Promise.all(displayedProducts.map(async (item) => {
+      const record = await contract.getProduct(item.commitment);
+      return {
+        ...item,
+        manufacturer: record.manufacturer,
+        blockNumber: Number(record.createdBlock),
+        matchesThreshold: item.score * 100 >= activeThreshold
+      };
+    }));
+
+    const result = {
+      method: `${source} fuzzy q-gram`,
+      valid: matches.length > 0,
+      elapsedMs: (performance.now() - started).toFixed(2),
+      verificationGas: null,
+      gasBreakdown: null,
+      traceError: "",
+      tracePending: true,
+      queryQgramCount,
+      totalBlockCount,
+      candidateBlockCount: candidateBlocks.length,
+      candidateReductionPercent,
+      fuzzyThreshold: activeThreshold,
+      totalNodesVisited,
+      fuzzyMatches,
+      note: `${candidateBlocks.length} of ${totalBlockCount} blocks passed on-chain Bloom screening.`
+    };
+    recordVerification(result);
+
+    void (async () => {
+      let verificationGas = 0n;
+      let diagnosticGas = 0n;
+      let operationGasTotals = Array(6).fill(0n);
+      let screeningOverheadGas = 0n;
+      let traceError = "";
+      let traceMeasurementsAvailable = true;
+      for (const screeningCall of screeningCalls) {
+        const trace = await tryTraceContractCallGas(
+          provider,
+          contract,
+          account,
+          "getQgramCandidateBlocks",
+          screeningCall
+        );
+        const diagnosticTrace = await tryTraceContractCallGas(
+          provider,
+          contract,
+          account,
+          "getQgramCandidateBlocksWithGasBreakdown",
+          screeningCall
+        );
+        let diagnosticScreening;
+        try {
+          diagnosticScreening = await contract.getQgramCandidateBlocksWithGasBreakdown(
+            ...screeningCall,
+            { gasLimit: TEMP_VERIFICATION_GAS_LIMIT }
+          );
+        } catch (error) {
+          traceMeasurementsAvailable = false;
+          traceError = traceError || errorMessage(error);
+          continue;
+        }
+        if (trace.error || diagnosticTrace.error) {
+          traceMeasurementsAvailable = false;
+          traceError = traceError || trace.error || diagnosticTrace.error;
+          continue;
+        }
+        const gasByOperation = Array.from(
+          diagnosticScreening.gasByOperation,
+          (gas) => BigInt(gas)
+        );
+        const classifiedGas = gasByOperation.reduce(
+          (total, gas) => total + gas,
+          0n
+        );
+        if (classifiedGas > diagnosticTrace.gas) {
+          traceMeasurementsAvailable = false;
+          traceError = traceError || "Gas breakdown exceeded the diagnostic estimate.";
+          continue;
+        }
+        verificationGas += trace.gas;
+        diagnosticGas += diagnosticTrace.gas;
+        operationGasTotals = operationGasTotals.map(
+          (total, index) => total + gasByOperation[index]
+        );
+        screeningOverheadGas += diagnosticTrace.gas - classifiedGas;
+      }
+
+      setComparisonResults((previous) => {
+        if (previous.fuzzy !== result) return previous;
         return {
-          ...item,
-          manufacturer: record.manufacturer,
-          blockNumber: Number(record.createdBlock),
-          matchesThreshold: item.score * 100 >= activeThreshold
+          ...previous,
+          fuzzy: {
+            ...result,
+            verificationGas: traceMeasurementsAvailable ? verificationGas.toString() : null,
+            gasBreakdown: traceMeasurementsAvailable
+              ? {
+                  hierarchyNodeAccess: operationGasTotals[0].toString(),
+                  bloomFilterStorageReads: operationGasTotals[1].toString(),
+                  bitPositionCalculations: operationGasTotals[2].toString(),
+                  membershipChecks: operationGasTotals[3].toString(),
+                  thresholdEvaluation: operationGasTotals[4].toString(),
+                  candidateCollection: operationGasTotals[5].toString(),
+                  overhead: screeningOverheadGas.toString(),
+                  diagnosticTotal: diagnosticGas.toString()
+                }
+              : null,
+            traceError,
+            tracePending: false
+          }
         };
-      }));
-      const productDetailsMs = performance.now() - productDetailsStarted;
-      const elapsedMs = (performance.now() - started).toFixed(2);
-      const measuredStageTotal = Object.values({
-        ...initialTimings,
-        queryHashingMs,
-        thresholdReadMs,
-        bloomScreeningMs,
-        eventRetrievalMs,
-        diceScoringMs,
-        rankingMs,
-        productDetailsMs
-      }).reduce((total, duration) => total + duration, 0);
-      const otherProcessingMs = Math.max(
-        0,
-        performance.now() - started - measuredStageTotal
-      );
-      const peakJsHeapMb = stopMemoryMonitor();
-      memoryMonitorStopped = true;
-
-      recordVerification({
-        method: `${source} fuzzy q-gram`,
-        valid: matches.length > 0,
-        elapsedMs,
-        ...Object.fromEntries(
-          Object.entries({
-            ...initialTimings,
-            queryHashingMs,
-            thresholdReadMs,
-            bloomScreeningMs,
-            eventRetrievalMs,
-            diceScoringMs,
-            rankingMs,
-            productDetailsMs,
-            otherProcessingMs
-          }).map(([name, duration]) => [name, duration.toFixed(2)])
-        ),
-        queryQgramCount: queryHashes.length,
-        minimumBlockQueryOverlap: minimumOverlap,
-        totalBlockCount,
-        candidateBlockCount: candidateBlocks.length,
-        blockComparisonCount,
-        candidateQgramCount,
-        queryComparisonCount,
-        rankingTerm,
-        complexitySum,
-        complexityValue,
-        peakJsHeapMb,
-        zkpVerificationCount: 0,
-        fuzzyThreshold: activeThreshold,
-        scoredProductCount: events.length,
-        registeredProductCount: products.length,
-        thresholdMatchCount: matches.length,
-        fuzzyMatches,
-        note: matches.length
-          ? `${matches.length} product candidate(s) met the ${activeThreshold}% Dice threshold. The q-gram Bloom filter passed ${candidateBlocks.length} of ${totalBlockCount} blocks; Dice was calculated only for products registered in those blocks.`
-          : scoredProducts.length
-            ? `No product met the ${activeThreshold}% Dice threshold. The q-gram Bloom filter passed ${candidateBlocks.length} of ${totalBlockCount} blocks; closest products in those blocks are shown for reference.`
-            : totalBlockCount && candidateBlocks.length === 0
-              ? `No q-gram Bloom blocks passed the configured block similarity threshold, so no product records were Dice-scored.`
-              : candidateBlocks.length
-                ? "Blocks passed q-gram Bloom screening, but they contain no q-gram events to score. Products registered without q-gram data cannot be searched fuzzily."
-                : "No product q-gram records were found. Older registrations without q-gram data cannot be searched fuzzily."
       });
-    } finally {
-      if (!memoryMonitorStopped) stopMemoryMonitor();
-    }
+    })();
   }
 
   async function verifyWithGroth16() {
@@ -1064,11 +1195,14 @@ function App() {
     setError("");
     setBusy(true);
     const started = performance.now();
-    const stopMemoryMonitor = startMemoryMonitor();
-    let memoryMonitorStopped = false;
     let stage = "Preparing proof input";
     try {
       const input = productCircuitInput(verifyProduct);
+      console.log("Groth16 input shape:", {
+          productNameChunk0: input.productNameChunk0,
+          type: typeof input.productNameChunk0,
+          isArray: Array.isArray(input.productNameChunk0)
+      });
       const commitment = await calculateCommitment(input);
       const digest = bytes32(commitment);
       stage = "Reading product commitment";
@@ -1079,66 +1213,46 @@ function App() {
       const blockNumber = Number(record.createdBlock);
       const bloomGroup = Number(record.bloomGroup);
       stage = "Generating Groth16 proof";
-      const proofStarted = performance.now();
       const generated = await createProductProof(input);
-      const proofTimeMs = performance.now() - proofStarted;
       if (BigInt(generated.commitment) !== BigInt(commitment)) {
         throw new Error("Proof circuit commitment did not match the locally computed commitment.");
       }
       const solidity = solidityProof(generated.proof);
       const publicSignals = [BigInt(generated.publicSignals[0])];
       stage = "Calling verifyProof";
-      const rpcStarted = performance.now();
       const valid = await contract.verifyProof.staticCall(
         digest,
         solidity.a,
         solidity.b,
         solidity.c,
-        publicSignals
-      );
-      const rpcLatencyMs = (performance.now() - rpcStarted).toFixed(2);
-      const zkpVerificationMs = rpcLatencyMs;
-      stage = "Estimating verifyProof gas";
-      const gasEstimateStarted = performance.now();
-      const gasEstimate = await contract.verifyProof.estimateGas(
-        digest,
-        solidity.a,
-        solidity.b,
-        solidity.c,
         publicSignals,
-        { from: account }
+        { gasLimit: TEMP_VERIFICATION_GAS_LIMIT }
       );
-      const gasEstimateMs = (performance.now() - gasEstimateStarted).toFixed(2);
       const elapsedMs = (performance.now() - started).toFixed(2);
-      const peakJsHeapMb = stopMemoryMonitor();
-      memoryMonitorStopped = true;
-      const proverGrowthTerm = Math.round(
-        GROTH16_CIRCUIT_DOMAIN_SIZE * Math.log2(GROTH16_CIRCUIT_DOMAIN_SIZE)
+      stage = "Tracing verifyProof execution";
+      const trace = await tryTraceContractCallGas(
+        provider,
+        contract,
+        account,
+        "verifyProof",
+        [digest, solidity.a, solidity.b, solidity.c, publicSignals]
       );
       recordVerification({
         method: "Groth16-only",
         valid,
+        elapsedMs,
+        verificationGas: trace.gas?.toString() ?? null,
+        traceError: trace.error,
         blockNumber,
         bloomGroup,
-        proofTimeMs: proofTimeMs.toFixed(2),
-        zkpVerificationMs,
-        rpcLatencyMs,
-        gasEstimate: gasEstimate.toString(),
-        gasEstimateMs,
-        elapsedMs,
-        peakJsHeapMb,
-        publicInputCount: publicSignals.length,
-        complexityValue: `Prover O(${GROTH16_CIRCUIT_DOMAIN_SIZE.toLocaleString("en-US")} × log₂ ${GROTH16_CIRCUIT_DOMAIN_SIZE.toLocaleString("en-US")}) = O(${proverGrowthTerm.toLocaleString("en-US")}); verifier O(${publicSignals.length})`,
-        zkpVerificationCount: 1,
         note: valid
           ? "The proof that the entered private fields match the commitment verified."
           : "No registered product or the proof did not match."
       });
     } catch (caught) {
       logVerificationError("Groth16-only", stage, caught);
-      setError(errorMessage(caught));
+      setError(verificationErrorMessage(caught));
     } finally {
-      if (!memoryMonitorStopped) stopMemoryMonitor();
       setBusy(false);
     }
   }
@@ -1244,14 +1358,15 @@ function App() {
         </section>
       )}
 
-      {account && contract && (isOwner || role === 1 || role === 2) && (
+      {account && contract && !fuzzyThresholdConfigured &&
+        (isOwner || role === 1 || role === 2) && (
         <section className="panel">
           <div className="section-title">
             <div><span className="step">FUZZY SEARCH</span><h2>Fuzzy match threshold</h2></div>
-            <span className="muted">Shared setting · current threshold {fuzzyThreshold}%</span>
+            <span className="muted">Set the shared threshold once · current default {fuzzyThreshold}%</span>
           </div>
           <p className="muted">
-            The administrator, manufacturer, or distributor can update this threshold. It applies to fuzzy matching for everyone.
+            The administrator, manufacturer, or distributor can set this threshold once. It applies to fuzzy matching for everyone and cannot be changed afterward.
           </p>
           <form className="inline-form" onSubmit={applyFuzzyThreshold}>
             <label>
@@ -1353,16 +1468,7 @@ function App() {
         <section className="panel">
           <div className="section-title">
             <div><span className="step">VERIFY</span><h2>Verify the complete product details</h2></div>
-            <span className="muted">Details are processed locally</span>
           </div>
-          <p className="muted">
-            Bloom-only checks the exact commitment with its group Bloom filter. If the
-            commitment is absent, the block-level q-gram Bloom filter screens mined
-            blocks, then fuzzy matching applies Dice similarity only to products in blocks
-            that pass. Groth16-only generates a proof in the browser and verifies it
-            against the on-chain commitment. Exact Bloom groups of 10 registrations are
-            separate from Ethereum block numbers.
-          </p>
           <ProductFields value={verifyProduct} onChange={setVerifyProduct} />
           <div className="verify-actions">
             <button className="secondary" disabled={busy} onClick={verifyWithBloom}>Bloom-only</button>
@@ -1378,49 +1484,87 @@ function App() {
                   : `${verification.method}: ${verification.valid ? "MATCH" : "NO MATCH"}`}
               </strong>
               <p>{verification.note}</p>
+              {!verification.method.includes("fuzzy q-gram") && (
+                <small>Overall verification time: {verification.elapsedMs} ms</small>
+              )}
               {verification.blockNumber !== undefined && (
                 <small>Registration block: {verification.blockNumber} · Bloom group: {verification.bloomGroup}</small>
               )}
               {verification.method.includes("fuzzy q-gram") && (
                 <>
-                  <small>
-                    Overall verification time: {verification.elapsedMs} ms
-                  </small>
-                      <small>Product input and commitment preparation: {verification.inputPreparationMs} ms</small>
-                      <small>Exact commitment lookup: {verification.exactLookupMs} ms</small>
-                      <small>Query q-gram generation: {verification.queryHashingMs} ms</small>
-                      <small>Read configured Dice threshold: {verification.thresholdReadMs} ms</small>
-                      <small>
-                        Q-gram Bloom screening: {verification.bloomScreeningMs} ms ·{" "}
-                        {verification.candidateBlockCount} / {verification.totalBlockCount} blocks passed
-                      </small>
-                      <small>Retrieve q-gram events for passing blocks: {verification.eventRetrievalMs} ms</small>
-                      <small>Dice computation: {verification.diceScoringMs} ms</small>
-                      <small>Sort scores and apply threshold: {verification.rankingMs} ms</small>
-                      <small>Load details for displayed products: {verification.productDetailsMs} ms</small>
-                      <small>Other processing / overhead: {verification.otherProcessingMs} ms</small>
-                  <small>
-                    Products Dice-scored / registered / threshold matches:{" "}
-                    {verification.scoredProductCount} / {verification.registeredProductCount} / {verification.thresholdMatchCount}
-                  </small>
-                  <small>
-                    Sampled additional memory: {verification.peakJsHeapMb === null
-                      ? "not available"
-                      : `${verification.peakJsHeapMb} MB*`}
-                  </small>
-                  <small>
-                    <span title="Substitutes Q + BQ + Σqᵢ + NQ + N log₂N. These are asymptotic growth-term values, not measured CPU instruction counts; RPC retrieval is excluded.">
-                      Complexity (numeric terms):{" "}
-                      <code>{verification.complexityValue}</code>
-                    </span>
-                  </small>
+                  <div className="table-scroll verification-metrics">
+                    <table>
+                      <thead>
+                        <tr><th>Metric</th><th>Result</th></tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td>Q-gram block filters in tree</td>
+                          <td>{verification.totalBlockCount.toLocaleString("en-US")}</td>
+                        </tr>
+                        <tr>
+                          <td>Hierarchy nodes evaluated</td>
+                          <td>{verification.totalNodesVisited.toLocaleString("en-US")}</td>
+                        </tr>
+                        <tr>
+                          <td>Hierarchy traversal complexity</td>
+                          <td><code>O(V)</code></td>
+                        </tr>
+                        <tr>
+                          <td>Unique query q-grams</td>
+                          <td>{verification.queryQgramCount.toLocaleString("en-US")}</td>
+                        </tr>
+                        <tr>
+                          <td>Blocks passed screening</td>
+                          <td>{verification.candidateBlockCount.toLocaleString("en-US")}</td>
+                        </tr>
+                        <tr>
+                          <td>Candidate reduction</td>
+                          <td>
+                            {verification.candidateReductionPercent === null
+                              ? "N/A"
+                              : `${verification.candidateReductionPercent.toFixed(0)}%`}
+                            {verification.totalBlockCount > 0 && (
+                              <small>
+                                (({verification.totalBlockCount} - {verification.candidateBlockCount}) /{" "}
+                                {verification.totalBlockCount}) × 100
+                              </small>
+                            )}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td>Overall verification time</td>
+                          <td>{verification.elapsedMs} ms</td>
+                        </tr>
+                        <tr>
+                          <td>Final Dice similarity</td>
+                          <td>
+                            {verification.fuzzyMatches.length > 0
+                              ? `${(verification.fuzzyMatches[0].score * 100).toFixed(2)}%`
+                              : "N/A"}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td>Matching threshold</td>
+                          <td>{verification.fuzzyThreshold}%</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
                   {verification.fuzzyMatches.length > 0 && (
                     <div className="table-scroll">
                       <table>
-                        <thead><tr><th>Dice similarity</th><th>Commitment</th><th>Manufacturer</th><th>Registration block</th><th>10-product group</th><th>Threshold</th></tr></thead>
+                        <thead><tr><th>Dice similarity calculation</th><th>Commitment</th><th>Manufacturer</th><th>Registration block</th><th>10-product group</th><th>Threshold</th></tr></thead>
                         <tbody>{verification.fuzzyMatches.map((item) => (
                           <tr key={item.commitment}>
-                            <td>{(item.score * 100).toFixed(2)}%</td>
+                            <td>
+                              <strong>{(item.score * 100).toFixed(2)}%</strong>
+                              <small className="dice-equation">
+                                2|A∩P| / (|A|+|P|) = 2×{item.diceDetails.intersectionCount}
+                                / ({item.diceDetails.firstCount}+{item.diceDetails.secondCount})
+                                = {(item.score * 100).toFixed(2)}%
+                              </small>
+                            </td>
                             <td><code>{shorten(item.commitment)}</code></td>
                             <td>{shorten(item.manufacturer)}</td>
                             <td>{item.blockNumber}</td>
@@ -1431,179 +1575,161 @@ function App() {
                       </table>
                     </div>
                   )}
-                  <small>Fuzzy similarity is a candidate search, not proof that product details are identical.</small>
                 </>
               )}
               {verification.method === "Bloom-only" && (
-                <>
-                  <small>Overall verification time: {verification.elapsedMs} ms</small>
-                  <small>Bloom screening time: {verification.bloomScreeningMs} ms</small>
-                  <small>Hash operations: 3</small>
-                  <small>Estimated gas for Bloom check: {verification.gasEstimate}</small>
-                  <small>
-                    Sampled additional memory: {verification.peakJsHeapMb === null
-                      ? "not available"
-                      : `${verification.peakJsHeapMb} MB*`}
-                  </small>
-                  <small>Complexity: <code>O(3)</code> (three Bloom hash probes).</small>
-                </>
+                <small>On-chain complexity: <code>O(1)</code> (three Bloom bit checks).</small>
               )}
               {verification.method === "Groth16-only" && (
-                <>
-                  <small>Overall verification time: {verification.elapsedMs} ms</small>
-                  <small>Proof generation: {verification.proofTimeMs} ms</small>
-                  <small>Proof verification: {verification.zkpVerificationMs} ms</small>
-                  <small>Estimated gas: {verification.gasEstimate}</small>
-                  <small>
-                    Sampled additional memory: {verification.peakJsHeapMb === null
-                      ? "not available"
-                      : `${verification.peakJsHeapMb} MB*`}
-                  </small>
-                  <small>
-                    Complexity (fixed circuit): <code>{verification.complexityValue}</code>
-                    {" "}growth terms; not measured operation counts.
-                  </small>
-                </>
+                <small>On-chain complexity: <code>O(1)</code>.</small>
               )}
             </div>
           )}
           {Object.keys(comparisonResults).length > 0 && (
             <div className="result-card">
-              <strong>Computational efficiency comparison</strong>
-              <small>
-                Latest completed run for each method in this page session. Memory is sampled
-                additional JavaScript heap; 0.00 MB means no additional heap was detected,
-                not zero actual memory.
-              </small>
-              <small>On-chain gas values are read-only execution estimates in gas units, not transaction fees; fuzzy scanning is off-chain.</small>
+              <strong>Verification performance comparison</strong>
               <div className="table-scroll">
                 <table>
                   <thead>
                     <tr>
                       <th>Metric</th>
-                      <th>Fuzzy q-gram + Dice</th>
                       <th>Exact Bloom</th>
+                      <th>Fuzzy Bloom</th>
                       <th>Groth16</th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr>
-                      <td>Overall verification time</td>
-                      <td>{comparisonResults.fuzzy ? `${comparisonResults.fuzzy.elapsedMs} ms` : "N/A"}</td>
-                      <td>{comparisonResults.bloom ? `${comparisonResults.bloom.elapsedMs} ms` : "N/A"}</td>
-                      <td>{comparisonResults.groth16 ? `${comparisonResults.groth16.elapsedMs} ms` : "N/A"}</td>
-                    </tr>
-                    <tr>
-                      <td>Bloom screening</td>
+                      <td>Computational complexity</td>
+                      <td><code>O(1)</code></td>
                       <td>{comparisonResults.fuzzy
-                        ? `${comparisonResults.fuzzy.bloomScreeningMs} ms (${comparisonResults.fuzzy.candidateBlockCount} / ${comparisonResults.fuzzy.totalBlockCount} blocks passed)`
-                        : "N/A"}</td>
-                      <td>{comparisonResults.bloom ? `${comparisonResults.bloom.bloomScreeningMs} ms` : "N/A"}</td>
-                      <td>N/A</td>
+                        ? <code>O({comparisonResults.fuzzy.totalNodesVisited})</code>
+                        : "Not measured"}</td>
+                      <td><code>O(1)</code></td>
                     </tr>
                     <tr>
-                      <td>Dice computation</td>
-                      <td>{comparisonResults.fuzzy ? `${comparisonResults.fuzzy.diceScoringMs} ms` : "N/A"}</td>
-                      <td>N/A</td>
-                      <td>N/A</td>
+                      <td>EVM execution gas (gas units)</td>
+                      <td>{comparisonResults.bloom?.verificationGas ?? "Not measured"}</td>
+                      <td>{comparisonResults.fuzzy?.tracePending
+                        ? "Collecting…"
+                        : comparisonResults.fuzzy?.verificationGas ?? "Not measured"}</td>
+                      <td>{comparisonResults.groth16?.verificationGas ?? "Not measured"}</td>
                     </tr>
                     <tr>
-                      <td>Products scored / registered / matches</td>
-                      <td>{comparisonResults.fuzzy
-                        ? `${comparisonResults.fuzzy.scoredProductCount} / ${comparisonResults.fuzzy.registeredProductCount} / ${comparisonResults.fuzzy.thresholdMatchCount}`
-                        : "N/A"}</td>
-                      <td>N/A</td>
-                      <td>N/A</td>
-                    </tr>
-                    <tr>
-                      <td>Proof generation</td>
-                      <td>N/A</td>
-                      <td>N/A</td>
-                      <td>{comparisonResults.groth16 ? `${comparisonResults.groth16.proofTimeMs} ms` : "N/A"}</td>
-                    </tr>
-                    <tr>
-                      <td>Proof verification</td>
-                      <td>N/A</td>
-                      <td>N/A</td>
-                      <td>{comparisonResults.groth16 ? `${comparisonResults.groth16.zkpVerificationMs} ms` : "N/A"}</td>
-                    </tr>
-                    <tr>
-                      <td>Estimated execution gas</td>
-                      <td>N/A (off-chain scan)</td>
-                      <td>{comparisonResults.bloom?.gasEstimate ?? "N/A"}</td>
-                      <td>{comparisonResults.groth16?.gasEstimate ?? "N/A"}</td>
-                    </tr>
-                    <tr>
-                      <td>Sampled additional memory</td>
-                      <td>{comparisonResults.fuzzy?.peakJsHeapMb === undefined
-                        ? "N/A"
-                        : comparisonResults.fuzzy.peakJsHeapMb === null
-                          ? "Unavailable"
-                          : `${comparisonResults.fuzzy.peakJsHeapMb} MB`}</td>
-                      <td>{comparisonResults.bloom?.peakJsHeapMb === undefined
-                        ? "N/A"
-                        : comparisonResults.bloom.peakJsHeapMb === null
-                          ? "Unavailable"
-                          : `${comparisonResults.bloom.peakJsHeapMb} MB`}</td>
-                      <td>{comparisonResults.groth16?.peakJsHeapMb === undefined
-                        ? "N/A"
-                        : comparisonResults.groth16.peakJsHeapMb === null
-                          ? "Unavailable"
-                          : `${comparisonResults.groth16.peakJsHeapMb} MB`}</td>
-                    </tr>
-                    <tr>
-                      <td>Complexity</td>
-                      <td>{comparisonResults.fuzzy
-                        ? <code title="Substitutes Q + BQ + Σqᵢ + NQ + N log₂N; these are growth terms, not measured instructions.">{comparisonResults.fuzzy.complexityValue}</code>
-                        : "N/A"}</td>
-                      <td><code>O(3)</code></td>
-                      <td>{comparisonResults.groth16
-                        ? <code title="Uses the proving-key domain size (2,048) and public-input count from this run; growth terms, not measured operation counts.">{comparisonResults.groth16.complexityValue}</code>
-                        : "N/A"}</td>
+                      <td>End-to-end verification time</td>
+                      <td>{comparisonResults.bloom ? `${comparisonResults.bloom.elapsedMs} ms` : "Not measured"}</td>
+                      <td>{comparisonResults.fuzzy ? `${comparisonResults.fuzzy.elapsedMs} ms` : "Not measured"}</td>
+                      <td>{comparisonResults.groth16 ? `${comparisonResults.groth16.elapsedMs} ms` : "Not measured"}</td>
                     </tr>
                   </tbody>
                 </table>
               </div>
-              {comparisonResults.fuzzy && (
-                <div className="complexity-explanation">
-                          <small>
-                            <strong>Fuzzy complexity calculation (latest run)</strong>
-                          </small>
-                          <small>
-                            Q = {comparisonResults.fuzzy.queryQgramCount.toLocaleString("en-US")} unique q-grams in the query.
-                          </small>
-                          <small>
-                            B = {comparisonResults.fuzzy.totalBlockCount.toLocaleString("en-US")} blockchain blocks screened; {comparisonResults.fuzzy.candidateBlockCount.toLocaleString("en-US")} passed the q-gram Bloom filter.
-                          </small>
-                          <small>
-                            K = ceil(Q × threshold / 100) = ceil({comparisonResults.fuzzy.queryQgramCount.toLocaleString("en-US")} × {comparisonResults.fuzzy.fuzzyThreshold.toLocaleString("en-US")} / 100) = {comparisonResults.fuzzy.minimumBlockQueryOverlap?.toLocaleString("en-US") || "0"} required query-q-gram matches for block-level screening.
-                          </small>
-                          <small>
-                            Block-level pass rule: intersection(A, B) / |A| ≥ threshold. A is the query Bloom-filter set and B is the block-level Bloom-filter set.
-                          </small>
-                          <small>
-                            BQ = B × Q = {comparisonResults.fuzzy.totalBlockCount.toLocaleString("en-US")} × {comparisonResults.fuzzy.queryQgramCount.toLocaleString("en-US")} = {comparisonResults.fuzzy.blockComparisonCount.toLocaleString("en-US")} maximum q-gram Bloom membership checks.
-                          </small>
-                          <small>
-                            Σqᵢ = {comparisonResults.fuzzy.candidateQgramCount.toLocaleString("en-US")} total unique q-grams across candidate records.
-                          </small>
-                          <small>
-                            N = {comparisonResults.fuzzy.scoredProductCount.toLocaleString("en-US")} candidate records scored.
-                          </small>
-                          <small>
-                            NQ = N × Q = {comparisonResults.fuzzy.scoredProductCount.toLocaleString("en-US")} × {comparisonResults.fuzzy.queryQgramCount.toLocaleString("en-US")} = {comparisonResults.fuzzy.queryComparisonCount.toLocaleString("en-US")} query-to-candidate comparisons.
-                          </small>
-                          <small>
-                            N log₂N = {comparisonResults.fuzzy.scoredProductCount.toLocaleString("en-US")} × log₂({comparisonResults.fuzzy.scoredProductCount.toLocaleString("en-US")}) ≈ {comparisonResults.fuzzy.rankingTerm.toLocaleString("en-US")} ranking-term units (rounded; 0 when N ≤ 1).
-                          </small>
-                          <small>
-                            Q + BQ + Σqᵢ + NQ + N log₂N = {comparisonResults.fuzzy.complexitySum.toLocaleString("en-US")} total growth-term units.
-                          </small>
-                          <small>
-                            These are illustrative complexity terms; RPC event retrieval is excluded. Block-level screening uses |A∩B|/|A| with the shared threshold. Each passing block is then checked at product level using Dice similarity 2|A∩B|/(|A|+|B|).
-                          </small>
-                </div>
+              {["bloom", "fuzzy", "groth16"].map((method) =>
+                comparisonResults[method]?.traceError ? (
+                  <small key={method}>
+                    {method} gas metrics unavailable: {comparisonResults[method].traceError}
+                  </small>
+                ) : null
               )}
+            </div>
+          )}
+          {comparisonResults.fuzzy && (
+            <div className="result-card">
+                <strong>Fuzzy Bloom gas breakdown (instrumented diagnostics)</strong>
+                <small>
+                  The comparison estimates the normal screening function.
+                  This diagnostic breakdown includes checkpoint overhead.
+                </small>
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Operation</th>
+                        <th>Description</th>
+                        <th>Gas (units)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>Hierarchy node access</td>
+                        <td>Tree traversal, branch selection, and node coordination</td>
+                        <td>{comparisonResults.fuzzy.tracePending
+                          ? "Collecting…"
+                          : comparisonResults.fuzzy.gasBreakdown
+                            ? BigInt(comparisonResults.fuzzy.gasBreakdown.hierarchyNodeAccess).toLocaleString("en-US")
+                            : "Not measured"}</td>
+                      </tr>
+                      <tr>
+                        <td>Q-gram hashing</td>
+                        <td>Computed in the browser before on-chain screening</td>
+                        <td>Off-chain</td>
+                      </tr>
+                      <tr>
+                        <td>Bloom-filter storage reads</td>
+                        <td>Reads Bloom-filter storage words for visited nodes</td>
+                        <td>{comparisonResults.fuzzy.tracePending
+                          ? "Collecting…"
+                          : comparisonResults.fuzzy.gasBreakdown
+                            ? BigInt(comparisonResults.fuzzy.gasBreakdown.bloomFilterStorageReads).toLocaleString("en-US")
+                            : "Not measured"}</td>
+                      </tr>
+                      <tr>
+                        <td>Bit-position calculations</td>
+                        <td>Decodes packed positions and derives storage offsets; hash-to-position runs off-chain</td>
+                        <td>{comparisonResults.fuzzy.tracePending
+                          ? "Collecting…"
+                          : comparisonResults.fuzzy.gasBreakdown
+                            ? BigInt(comparisonResults.fuzzy.gasBreakdown.bitPositionCalculations).toLocaleString("en-US")
+                            : "Not measured"}</td>
+                      </tr>
+                      <tr>
+                        <td>Bloom-filter membership checks</td>
+                        <td>Tests whether selected Bloom bits are set</td>
+                        <td>{comparisonResults.fuzzy.tracePending
+                          ? "Collecting…"
+                          : comparisonResults.fuzzy.gasBreakdown
+                            ? BigInt(comparisonResults.fuzzy.gasBreakdown.membershipChecks).toLocaleString("en-US")
+                            : "Not measured"}</td>
+                      </tr>
+                      <tr>
+                        <td>Threshold evaluation</td>
+                        <td>Counts matches and checks the overlap threshold</td>
+                        <td>{comparisonResults.fuzzy.tracePending
+                          ? "Collecting…"
+                          : comparisonResults.fuzzy.gasBreakdown
+                            ? BigInt(comparisonResults.fuzzy.gasBreakdown.thresholdEvaluation).toLocaleString("en-US")
+                            : "Not measured"}</td>
+                      </tr>
+                      <tr>
+                        <td>Candidate collection</td>
+                        <td>Selects passing blocks and builds the result array</td>
+                        <td>{comparisonResults.fuzzy.tracePending
+                          ? "Collecting…"
+                          : comparisonResults.fuzzy.gasBreakdown
+                            ? BigInt(comparisonResults.fuzzy.gasBreakdown.candidateCollection).toLocaleString("en-US")
+                            : "Not measured"}</td>
+                      </tr>
+                      <tr>
+                        <td>Validation and other overhead</td>
+                        <td>Input validation, ABI handling, and remaining execution costs</td>
+                        <td>{comparisonResults.fuzzy.tracePending
+                          ? "Collecting…"
+                          : comparisonResults.fuzzy.gasBreakdown
+                            ? BigInt(comparisonResults.fuzzy.gasBreakdown.overhead).toLocaleString("en-US")
+                            : "Not measured"}</td>
+                      </tr>
+                      <tr>
+                            <td>Instrumented diagnostic execution gas</td>
+                            <td>Gas for the checkpoint-enabled diagnostic call</td>
+                            <td>{comparisonResults.fuzzy.tracePending
+                              ? "Collecting…"
+                              : comparisonResults.fuzzy.gasBreakdown
+                                ? BigInt(comparisonResults.fuzzy.gasBreakdown.diagnosticTotal).toLocaleString("en-US")
+                                : "Not measured"}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
             </div>
           )}
         </section>
@@ -1761,17 +1887,92 @@ function App() {
           {ledgerProducts.length === 0 ? <p className="muted">No products registered yet.</p> : (
             <div className="table-scroll">
               <table>
-                <thead><tr><th>Commitment</th><th>Manufacturer</th><th>Current owner</th><th>Status</th><th>Registration block</th><th>Bloom group</th></tr></thead>
-                <tbody>{ledgerProducts.map((item) => (
-                  <tr key={item.commitment}>
-                    <td><code>{shorten(item.commitment)}</code></td>
-                    <td>{shorten(item.manufacturer)}</td>
-                    <td>{shorten(item.currentOwner)}</td>
-                    <td>{STATUS_NAMES[item.status]}</td>
-                    <td>{item.createdBlock}</td>
-                    <td>Group {item.bloomGroup}</td>
+                <thead>
+                  <tr>
+                    <th>Commitment</th>
+                    <th>Manufacturer</th>
+                    <th>Current owner</th>
+                    <th>Status</th>
+                    <th>Registration block</th>
+                    <th>Bloom group</th>
+                    <th>Bloom bits</th>
                   </tr>
-                ))}</tbody>
+                </thead>
+                <tbody>
+                  {ledgerProducts.map((item) => {
+                    const key = item.commitment.toLowerCase();
+                    const details = ledgerBloomDetails[key];
+                    const expanded = expandedLedgerBloomCommitment === key;
+                    return (
+                      <React.Fragment key={item.commitment}>
+                        <tr>
+                          <td><code>{shorten(item.commitment)}</code></td>
+                          <td>{shorten(item.manufacturer)}</td>
+                          <td>{shorten(item.currentOwner)}</td>
+                          <td>{STATUS_NAMES[item.status]}</td>
+                          <td>{item.createdBlock}</td>
+                          <td>Group {item.bloomGroup}</td>
+                          <td>
+                            <button
+                              className="text-button"
+                              onClick={() => toggleLedgerBloomDetails(item)}
+                            >
+                              {expanded ? "Hide details" : "Show details"}
+                            </button>
+                          </td>
+                        </tr>
+                        {expanded && (
+                          <tr>
+                            <td colSpan={7} className="bloom-detail-cell">
+                              <div className="bloom-detail">
+                                <h3>Product commitment Bloom filter</h3>
+                                <p>
+                                  Shared {COMMITMENT_BLOOM_BITS.toLocaleString("en-US")}-bit
+                                  filter for 10-product group {item.bloomGroup}. This
+                                  commitment maps to positions:{" "}
+                                  {details?.commitmentBitPositions
+                                    ? details.commitmentBitPositions.join(", ")
+                                    : "loading…"}
+                                </p>
+                                <h3>Registration transaction q-gram Bloom filter</h3>
+                                <p>
+                                  The block-level filter has {QGRAM_BLOOM_FILTER_SIZE.toLocaleString("en-US")} bits.
+                                  This transaction contributes three positions per q-gram;
+                                  the block filter is shared with other q-gram registrations
+                                  in block {item.createdBlock}.
+                                </p>
+                                {details?.loading && (
+                                  <p className="muted">Loading the transaction q-gram event…</p>
+                                )}
+                                {details?.error && (
+                                  <p className="banner error">{details.error}</p>
+                                )}
+                                {details && !details.loading && !details.error && (
+                                  details.bitPositions.length === 0 ? (
+                                    <p className="muted">
+                                      No product Bloom bit positions were recorded for this registration.
+                                    </p>
+                                  ) : (
+                                    <>
+                                      <p className="muted">
+                                        Transaction <code>{details.transactionHash}</code> ·{" "}
+                                        {details.qgramCount} q-grams contributed{" "}
+                                        {details.bitPositions.length} distinct positions.
+                                      </p>
+                                      <div className="bloom-position-list">
+                                        {details.bitPositions.join(", ")}
+                                      </div>
+                                    </>
+                                  )
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </tbody>
               </table>
             </div>
           )}

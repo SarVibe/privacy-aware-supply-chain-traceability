@@ -1,7 +1,9 @@
 import { groth16 } from "snarkjs";
 
-const WASM_URL = "/zkp/ProductCommitment.wasm";
-const ZKEY_URL = "/zkp/ProductCommitment_final.zkey";
+// Bump when replacing either artifact so browsers fetch a matching pair.
+const PROOF_ARTIFACT_REVISION = "2";
+const WASM_URL = `/zkp/ProductCommitment.wasm?v=${PROOF_ARTIFACT_REVISION}`;
+const ZKEY_URL = `/zkp/ProductCommitment_final.zkey?v=${PROOF_ARTIFACT_REVISION}`;
 
 export const GROTH16_CIRCUIT_DOMAIN_SIZE = 2048;
 

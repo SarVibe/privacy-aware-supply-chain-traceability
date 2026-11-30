@@ -30,20 +30,23 @@ supply-chain contract. It models two supply-chain stakeholders:
 
 The browser constructs a deterministic Poseidon commitment from all six product
 fields. The circuit's final hash input is fixed to zero; there is no user-provided
-or random salt. Registration submits that commitment and the Keccak hashes of
-the product's unique, normalized character trigrams. Solidity stores the
-commitment, role/custody state, registration block, and three Bloom bits in the
-2048-bit exact-match Bloom group. It also inserts each product's q-gram hashes
-into a separate 32768-bit Bloom filter keyed by the Ethereum block that mined
-the registration. The complete q-gram hashes are emitted as public on-chain
-event data for product-level Dice matching; raw product fields are not sent or
-stored.
+or random salt. Registration submits that commitment and packed 16-bit Bloom
+bit positions for the product's unique, normalized character trigrams. The
+browser derives three positions per q-gram. Solidity stores the commitment,
+role/custody state, registration block, and three Bloom bits in the 2048-bit
+exact-match Bloom group. It also inserts q-gram positions into a 32768-bit
+leaf Bloom filter keyed by the Ethereum block that mined the registration and
+updates the binary Bloom summaries from that leaf to the root.
+Packed q-gram positions are emitted as public on-chain event data for
+product-level Dice matching. Q-gram hashes and raw product fields are not sent
+to or stored on-chain.
 
-Neither the commitment nor hashed trigrams provide strong confidentiality.
-Someone can guess likely product values, compute their commitment and trigrams,
-and compare them with public chain data. This prototype is not suitable for
-sensitive product details. The Bloom filter is a probabilistic index, not
-encryption: Bloom positives can be false positives and cannot prove authenticity.
+Neither commitments nor Bloom bit positions provide strong confidentiality.
+Someone can guess likely product values, derive their commitment and Bloom
+positions, and compare them with public chain data. This prototype is not
+suitable for sensitive product details. The Bloom filter is a probabilistic
+index, not encryption: Bloom positives can be false positives and cannot prove
+authenticity.
 
 ## Verification modes and comparison
 
@@ -57,25 +60,43 @@ needed.
 2. **Groth16-only:** generates a Circom witness and proof in the browser, then
    verifies the proof against the on-chain commitment.
 3. **Fuzzy q-gram + Dice fallback:** if the exact commitment is absent, the app
-   hashes normalized character trigrams from all six entered fields and screens
-   the q-grams against each block's Bloom filter. It retrieves `ProductQgrams`
-   events only from blocks that pass, then compares those products with the
-   query using Dice similarity. The administrator, manufacturer, or distributor
-   can set the shared minimum similarity threshold (initially 90%). Block-level
-   screening uses `|A∩B| / |A| >= threshold`, where `A` is the query's unique
-   q-gram set and `B` is the block-level Bloom-filter q-gram set. The required
-   block matches are `ceil(|A| × threshold / 100)`. For products inside a passing
-   block, matching retains the Dice equation `2|A∩B| / (|A|+|B|)`. Bloom false
-   positives can let extra blocks and products through. Results identify
+   generates normalized character trigrams from all six entered fields,
+   derives three bit positions per q-gram, and screens them against a
+   hierarchical Bloom tree of registration-block filters. Passing summaries
+   are expanded to their children; `ProductQgramBitPositions` events are
+   retrieved only from passing leaf blocks, then unique product and query bit
+   position sets using Dice similarity. The administrator, manufacturer, or
+   distributor can set the shared minimum similarity threshold once (initially
+   90%); it cannot be changed after its first successful configuration.
+   Block-level screening counts query q-grams whose three bit positions are set
+   in the block-level Bloom filter; it requires `ceil(Q × threshold / 100)`
+   matches, where `Q` is the query's unique q-gram count. For products inside a
+   passing block, the temporary tree inspector shows tree/block query-bit
+   coverage as `(2 × common bits) / (2 × query bits) × 100` and compares it
+   with the configured threshold; this display metric does not change on-chain
+   q-gram screening. Product-level Dice remains `2|A∩P| / (|A|+|P|)` over unique Bloom
+   bit positions in the query (`A`) and product (`P`). Position collisions are
+   accepted and can create approximate false matches. Results identify
    candidate products and show their scores and processing time, but fuzzy
    similarity is not proof that product details are identical.
 
-The per-product q-gram hashes are emitted in transaction logs; the additional
-block-level Bloom bits are stored in contract state and increase registration
-gas usage. Existing deployments do not contain this filter and cannot be
-upgraded; restart/redeploy the local chain and re-register products (for
-example from the source CSV) to populate it. Restarting the local chain resets
-its in-memory state.
+Product records support these dosage forms: Tablet, Syrup, Capsule, Cream,
+Injection, Drops, Gel, Inhaler, Ointment, Other, Powder, Solution, Spray, and
+Suspension. Adding the expanded list changes the Groth16 circuit; when the
+backend starts with older deployment metadata, it deploys a new verifier and
+supply-chain contract. Existing records remain on the old contract and are not
+migrated. Product and manufacturer names support up to 62 UTF-8 bytes each.
+The browser encodes each name into two zero-padded 31-byte chunks, includes its
+byte length in the Poseidon11 commitment, and proves the same encoding in Circom.
+
+The packed per-product q-gram bit positions are emitted in transaction logs;
+the additional block-level Bloom bits are stored in contract state. Sending
+three 16-bit positions per q-gram instead of a 32-byte q-gram hash reduces
+registration calldata and event data. Existing deployments do not contain this
+encoding or the current filter and cannot be upgraded; back up, then
+intentionally reset/redeploy the local chain and re-register products (for
+example from the source CSV). Restarting the local chain resets its in-memory
+state.
 
 Every product registration inserts its three Bloom bits into a group-level
 2048-bit filter. Groups are assigned by successful registration order, ten
@@ -85,62 +106,71 @@ Registration remains one ordinary transaction per product. The contract stores
 both the actual registration block and the Bloom group number.
 
 The exact Bloom filter uses groups of 10 successful registrations; these groups
-are not Ethereum block numbers. The separate q-gram Bloom filter is keyed by
-actual mined block number and stores the union of q-grams from products
-registered in that block. The contract screens blocks in bounded read-only
-calls. The client merges adjacent passing block numbers into ranges and fetches
-q-gram events only within those ranges, avoiding a scan from block zero through
-the latest block. Dice scoring is limited to the products in the fetched events.
-Fuzzy-search work grows with the number of blocks and the records in passing
-blocks; event-query latency can be significant. The shared threshold is stored
-in the contract and can be changed by any authorized stakeholder. Legacy
-command-line registrations without product details remain exact-match only and
-do not have q-gram records for fuzzy search.
+are not Ethereum block numbers. Each q-gram leaf filter is keyed by the actual
+mined block number and stores the union of positions contributed by products in
+that block. The contract maintains a dynamically growing binary hierarchy:
+each parent is the bitwise union of its two children, and each registration
+updates its leaf and ancestors, including later registrations mined in the same
+block. Screening first checks the root, then descends
+only into passing branches, within bounded read-only calls. Bloom unions can
+produce false-positive parent matches when positions come from different
+children, but cannot reject a child that would pass the same q-gram threshold.
+The result reports hierarchy nodes visited; product events are fetched only
+from passing leaves, and Dice scoring is limited to their products.
 
-Completed verification results focus on overall time, exact Bloom screening or proof
-stages, Dice scoring, candidate counts, estimated execution gas, sampled
-additional browser heap, and a theoretical complexity expression. Gas is
-estimated for the on-chain `mightContain` call (exact Bloom) and the
-`verifyProof` call (Groth16); no transaction gas estimate is reported for the
-read-only q-gram screen or off-chain Dice work. Fuzzy results show the number
-of blocks screened and passed, the number of products Dice-scored, the total
-registered ledger records, and the number meeting the threshold; only
-registrations with q-gram events participate in fuzzy search. Event-query
-latency can dominate fuzzy wall-clock time. The
-comparison table keeps the latest completed run for each verification method
-until the page is refreshed. Memory is a sampled estimate when exposed by the
-browser; `0.00 MB` means no additional heap was detected, not zero actual
-memory. Gas is estimated for a read-only call and does not represent a mined
-transaction.
+The hierarchy can reduce fuzzy-screening work when summaries prune branches,
+but worst-case screening remains `O(BQ)` and can add registration gas and
+storage writes. Parent filters may become dense and pass frequently. Compare
+verification gas with registration gas when evaluating the trade-off. The
+shared threshold is stored in the contract and can be configured once by an
+authorized stakeholder; after the first successful configuration, it cannot
+be changed. Legacy command-line registrations without product details remain
+exact-match only and do not have bit-position events for fuzzy search.
 
-The exact Bloom check is `O(3)` for its three hash probes in a fixed-size group.
-For the packaged Groth16 circuit, the proving-key domain size is 2,048 and the
-verifier has one public input. The UI shows the prover's FFT-dominated growth
-term as `O(2048 log₂ 2048)` and the verifier term as `O(1)`; these are
-theoretical growth terms for this fixed circuit, not measured operation counts.
-Fuzzy computational work is `O(Q + BQ + Σqᵢ + NQ + N log N)`, excluding RPC
-event retrieval latency. `Q` is the query q-gram count, `B` is the number of
-Ethereum blocks with q-gram data screened, and `N` is the number of product
-records in passing blocks that are Dice-scored. `Σqᵢ` is the total q-gram count across
-those records. The q-gram Bloom check does at most `BQ` membership tests; the
-block-level pass condition is `|A∩B| / |A| >= threshold`, requiring
-`ceil(Q × threshold / 100)` matching query q-grams. Candidate blocks are then
-expanded to product records, and product-level similarity retains
-`2|A∩B| / (|A|+|B|)`; lower thresholds reduce `K` and can increase candidate
-blocks, while higher thresholds increase `K` and reduce query-overlap candidates.
-reusable query set is built once, candidate sets are built and compared by
-iterating the query set, and all scored records are sorted. The UI substitutes
-the current run's values into the terms, using a rounded `N log₂N` ranking
-term, explains each symbol, and displays the total below the comparison table.
-These are illustrative growth-term values, not measured instruction counts
-or wall-clock time; RPC event retrieval is excluded.
+Registration gas is estimated against Anvil's pending block so the estimate
+accounts for creating that block's q-gram leaf and updating its tree ancestors.
+If a failed transaction consumes its full gas limit, the application reports
+it as out of gas and includes the originating CSV row when available.
 
-Fuzzy result timings separate product input/commitment preparation, exact
-commitment lookup, query q-gram generation, threshold read, q-gram Bloom
-screening, event retrieval, Dice scoring, ranking/filtering, result-detail
-lookups, and other residual processing. The shared Dice threshold can be
-changed by the administrator, manufacturer, or distributor; changes apply to
-all users.
+The one-time threshold rule is enforced by the deployed contract. The backend
+tracks the deployed contract version and deploys a new contract when that
+version changes; it does not reset persistent Anvil state. Products registered
+in the previous contract are not copied to the new one, so retain the source
+dataset and re-import it after a contract-version update.
+
+Verification results show overall elapsed verification time alongside
+on-chain computational complexity and EVM execution gas. The comparison
+traces each normal verification function with Anvil's `debug_traceCall`;
+fuzzy gas sums the execution gas for all paginated screening calls. These are
+exact execution measurements for the simulated calls, not transaction receipts
+or fees; view calls do not spend gas.
+A separate fuzzy-gas table attributes diagnostic gas to
+hierarchy-node access, Bloom-filter storage reads, bit-position decoding and
+index calculations, membership checks, threshold evaluation, and candidate
+collection. It uses a separate checkpoint-enabled diagnostic function;
+validation and other overhead is the diagnostic trace gas minus the measured
+components. Checkpoint instructions are included in these diagnostic values,
+so they are not the uninstrumented totals shown in the comparison. Q-gram
+hashing and initial hash-to-position derivation happen in the browser, so they
+have no EVM gas.
+End-to-end time covers the verification flow, including off-chain work where
+applicable, but excludes the extra gas-trace requests. The exact Bloom check
+performs three bit checks, giving `O(1)` work. The fixed Groth16 verifier is
+reported as `O(1)`.
+
+For fuzzy screening, let `B` be the number of q-gram block leaves and `Q` the
+number of query q-grams. A hierarchy node evaluates up to three Bloom
+positions per query q-gram. The results report the actual `V` hierarchy nodes
+evaluated and label hierarchy traversal as `O(V)`. Each visited node still
+checks query q-grams, so the complete screening work depends on both `V` and
+`Q`; its worst-case asymptotic complexity remains `O(BQ)` because the hierarchy
+may visit all nodes. Product-level Dice scoring is off-chain and excluded from
+this on-chain complexity. The results also show the latest completed run for
+each verification method, retaining the numerical Dice equation beside each
+candidate score.
+
+The shared Dice threshold can be configured once by the administrator,
+manufacturer, or distributor; it applies to all users.
 
 ## Prerequisites
 
@@ -159,9 +189,9 @@ key is **not suitable for production**. A real deployment requires a
 documented, independently verifiable trusted setup, reviewed circuit,
 production verifier, and security audit.
 
-The circuit encodes product and manufacturer names as UTF-8 integers of at most
-31 bytes. Price is represented in cents, dates as Unix seconds, and dosage form
-as an enum. It constrains dosage form, date ordering, and input ranges.
+The circuit encodes product and manufacturer names as UTF-8 strings of at most
+62 bytes each. Price is represented in cents, dates as Unix seconds, and dosage
+form as an enum. It constrains dosage form, date ordering, and input ranges.
 
 ## Run locally
 
@@ -196,6 +226,11 @@ in `backend/data/anvil-state.json`, while deployment addresses persist in
 `backend/data/pharmachain-deployment.json`. The local Python app binds to loopback and
 is for research only, not production or real funds.
 
+Before submitting a transaction, the local backend checks that the authenticated
+account can cover its maximum gas fee. If its persistent Anvil balance is too low,
+the backend replenishes that development account without resetting chain state or
+removing registered products.
+
 In another PowerShell terminal, run:
 
 ```powershell
@@ -212,6 +247,11 @@ the contract continues to authorize the corresponding stakeholder address.
 Normal Python restarts reconnect to the existing Anvil chain and contract
 addresses. Stopping and restarting Anvil with the saved state also preserves
 state. Reset is separate and must be invoked intentionally.
+
+If startup reports that Anvil could not parse `backend/data/anvil-state.json`,
+the saved snapshot is invalid or truncated. The application preserves it and
+reports Anvil's diagnostic; restore a known-good backup or intentionally reset
+the development chain. Resetting replaces the active chain state.
 
 To reset the development chain safely:
 
@@ -268,14 +308,13 @@ Example Product,Example Pharma,Tablet,2025-01-15,2030-01-15,4.99
 
 For example, `Product name,Manufacturer name,Dosage form,Manufacturing date,Expiry date,Price (LKR)` is also accepted.
 Dates use `YYYY-MM-DD`; dosage form must be Tablet, Syrup, Capsule, Cream, or
-Injection. The browser computes the same commitment and q-gram hashes as
-manual form entry. It checks the on-chain commitment list once per import,
-then submits each product separately through the authenticated backend signer;
+Injection. The browser computes the same commitment and packed q-gram bit
+positions as manual form entry. It checks the on-chain commitment list once per
+import, then submits each product separately through the authenticated backend signer;
 the contract also rejects duplicate commitments. Accepted transactions join the
-configured block batch. Raw
-product fields stay in the browser; the commitment and guessable q-gram hashes
-are sent on-chain. Each import supports up to 200,000 product rows and CSV files
-smaller than 100 MB.
+configured block batch. Raw product fields and q-gram hashes stay in the
+browser; the commitment and derived Bloom positions are sent on-chain. Each
+import supports up to 200,000 product rows and CSV files smaller than 100 MB.
 
 ## Tests
 
@@ -283,10 +322,11 @@ smaller than 100 MB.
 .\backend\venv313\Scripts\python.exe -m unittest discover -s backend/tests
 ```
 
-The tests cover supported batch sizes, registration filtering, q-gram event
-registration, stakeholder-controlled shared Dice threshold, and independent
-transactions waiting for and confirming in one block. A 50-registration
-q-gram batch was also verified to mine in a single local block. The browser's
+The tests cover supported batch sizes, registration filtering, packed q-gram
+bit-position event registration, stakeholder-controlled shared Dice
+threshold, and independent transactions waiting for and confirming in one
+block. A 50-registration q-gram batch was also verified to mine in a single
+local block. The browser's
 Groth16 verification uses the packaged local WASM and proving key.
 
 ## Scope and limitations

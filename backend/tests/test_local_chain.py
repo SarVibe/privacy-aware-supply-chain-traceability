@@ -17,6 +17,16 @@ from backend.scripts.add_sample_data import (
 )
 
 
+def encode_qgram_bit_positions(qgram_hashes: list[bytes]) -> bytes:
+    encoded = bytearray()
+    for qgram_hash in qgram_hashes:
+        for seed in range(3):
+            position_hash = Web3.keccak(primitive=qgram_hash + bytes([seed]))
+            position = int.from_bytes(position_hash, "big") % 32768
+            encoded.extend(position.to_bytes(2, "big"))
+    return bytes(encoded)
+
+
 class LocalChainBatchTests(unittest.TestCase):
     def setUp(self) -> None:
         self.chain = LocalChain(reset=True)
@@ -128,20 +138,24 @@ class LocalChainBatchTests(unittest.TestCase):
         self.chain.process_pending()
         self.chain.configure_batch_size(2)
 
-        qgram_hashes = [
+        first_qgram_hashes = [
             Web3.keccak(text="tri"),
             Web3.keccak(text="rig"),
-            Web3.keccak(text="ram"),
         ]
+        second_qgram_hashes = [Web3.keccak(text="ram")]
+        qgram_hashes = first_qgram_hashes + second_qgram_hashes
         register = self.chain.contract.get_function_by_signature(
-            "registerProduct(bytes32,bytes32[])"
+            "registerProduct(bytes32,bytes)"
         )
+        packed_positions = encode_qgram_bit_positions(qgram_hashes)
+        first_positions = encode_qgram_bit_positions(first_qgram_hashes)
+        second_positions = encode_qgram_bit_positions(second_qgram_hashes)
         nonce = self.chain.web3.eth.get_transaction_count(self.accounts[1])
         transaction_hashes = []
         for sample_number in (1, 2):
             calldata = register(
                 Web3.to_hex(sample_commitment("qgram-test", sample_number)),
-                qgram_hashes,
+                first_positions if sample_number == 1 else second_positions,
             )._encode_transaction_data()
             transaction_hashes.append(
                 self._submit_signed(
@@ -149,32 +163,41 @@ class LocalChainBatchTests(unittest.TestCase):
                     nonce + sample_number - 1,
                     self.chain.contract_address,
                     calldata,
-                    gas=1_000_000,
+                    gas=10_000_000,
                 )
             )
 
         self.chain.process_pending()
 
         self.assertEqual(self.chain.status()["pendingCount"], 0)
+        transaction = self.chain.web3.eth.get_transaction(transaction_hashes[0])
+        transaction_input = bytes(transaction["input"])
+        self.assertTrue(all(qgram_hash not in transaction_input for qgram_hash in qgram_hashes))
         receipt = self.chain.web3.eth.get_transaction_receipt(transaction_hashes[0])
         qgram_event = next(
             log
             for log in receipt["logs"]
             if Web3.to_hex(log["topics"][0]).lower()
-            == self.chain.contract.events.ProductQgrams().topic.lower()
+            == self.chain.contract.events.ProductQgramBitPositions().topic.lower()
         )
-        decoded_event = self.chain.contract.events.ProductQgrams().process_log(
-            qgram_event
-        )
+        decoded_event = self.chain.contract.events.ProductQgramBitPositions().process_log(qgram_event)
         self.assertEqual(decoded_event["args"]["bloomGroup"], 1)
         self.assertEqual(
             decoded_event["args"]["blockNumber"],
             receipt["blockNumber"],
         )
         self.assertEqual(
-            list(decoded_event["args"]["qgramHashes"]),
-            qgram_hashes,
+            bytes(decoded_event["args"]["bitPositions"]),
+            first_positions,
         )
+        self.assertNotIn("qgramHashes", decoded_event["args"])
+        candidate_blocks, total_blocks, _ = (
+            self.chain.contract.functions.getQgramCandidateBlocks(
+                packed_positions, 3, 0, 16
+            ).call()
+        )
+        self.assertEqual(total_blocks, 1)
+        self.assertEqual(candidate_blocks, [receipt["blockNumber"]])
 
     def test_block_qgram_bloom_screen_returns_only_blocks_meeting_overlap(self) -> None:
         role_data = self.chain.contract.functions.setStakeholderRole(
@@ -196,19 +219,10 @@ class LocalChainBatchTests(unittest.TestCase):
             Web3.keccak(text=f"unrelated-qgram-{index}")
             for index in range(1, 10)
         ]
-        occupied_bits = {
-            int.from_bytes(value, "big") % 8192
-            for value in query_qgrams
-        }
-        self.assertTrue(
-            all(
-                int.from_bytes(value, "big") % 8192 not in occupied_bits
-                for value in unrelated_qgrams
-            )
-        )
+        query_positions = encode_qgram_bit_positions(query_qgrams)
 
         register = self.chain.contract.get_function_by_signature(
-            "registerProduct(bytes32,bytes32[])"
+            "registerProduct(bytes32,bytes)"
         )
         first_qgram_block = self.chain.web3.eth.block_number + 1
         nonce = self.chain.web3.eth.get_transaction_count(self.accounts[1])
@@ -223,31 +237,74 @@ class LocalChainBatchTests(unittest.TestCase):
                 qgrams = []
             calldata = register(
                 sample_commitment("qgram-bloom-screen", index + 1),
-                qgrams,
+                encode_qgram_bit_positions(qgrams),
             )._encode_transaction_data()
             self._submit_signed(
                 1,
                 nonce + index,
                 self.chain.contract_address,
                 calldata,
-                gas=1_000_000,
+                gas=10_000_000,
             )
             self.chain.process_pending()
 
-        candidate_blocks, total_blocks = (
+        candidate_blocks, total_blocks, nodes_visited = (
             self.chain.contract.functions.getQgramCandidateBlocks(
-                query_qgrams, 2, 0, 16
+                query_positions, 2, 0, 16
             ).call()
         )
         self.assertEqual(total_blocks, 6)
         self.assertEqual(candidate_blocks, [first_qgram_block])
-        later_blocks, later_total = (
+        self.assertLess(nodes_visited, 2 * total_blocks)
+        detailed_screening = (
+            self.chain.contract.functions.getQgramCandidateBlocksWithGasBreakdown(
+                query_positions, 2, 0, 16
+            ).call()
+        )
+        self.assertEqual(
+            tuple(detailed_screening[:3]),
+            (candidate_blocks, total_blocks, nodes_visited),
+        )
+        operation_gas = list(detailed_screening[3])
+        self.assertEqual(len(operation_gas), 6)
+        self.assertTrue(all(gas > 0 for gas in operation_gas))
+        call_data = (
+            self.chain.contract.functions.getQgramCandidateBlocksWithGasBreakdown(
+                query_positions, 2, 0, 16
+            )._encode_transaction_data()
+        )
+        trace_response = self.chain.web3.provider.make_request(
+            "debug_traceCall",
+            [
+                {
+                    "to": self.chain.contract_address,
+                    "from": self.accounts[0],
+                    "data": call_data,
+                },
+                "latest",
+                {
+                    "disableMemory": True,
+                    "disableStorage": True,
+                    "disableStack": True,
+                },
+            ],
+        )
+        self.assertNotIn("error", trace_response)
+        traced_gas = trace_response["result"]["gas"]
+        traced_gas = (
+            int(traced_gas, 16)
+            if isinstance(traced_gas, str) and traced_gas.startswith("0x")
+            else int(traced_gas)
+        )
+        self.assertLessEqual(sum(operation_gas), traced_gas)
+        later_blocks, later_total, later_nodes_visited = (
             self.chain.contract.functions.getQgramCandidateBlocks(
-                query_qgrams, 2, 1, 1
+                query_positions, 2, 1, 1
             ).call()
         )
         self.assertEqual(later_total, 6)
         self.assertEqual(later_blocks, [])
+        self.assertGreater(later_nodes_visited, 0)
         block_topics = [
             Web3.to_hex(self.chain.web3.codec.encode(["uint256"], [first_qgram_block])),
             Web3.to_hex(
@@ -262,7 +319,7 @@ class LocalChainBatchTests(unittest.TestCase):
                 "fromBlock": 0,
                 "toBlock": "latest",
                 "topics": [
-                    self.chain.contract.events.ProductQgrams().topic,
+                    self.chain.contract.events.ProductQgramBitPositions().topic,
                     None,
                     None,
                     block_topics,
@@ -274,6 +331,9 @@ class LocalChainBatchTests(unittest.TestCase):
     def test_fuzzy_threshold_is_admin_configurable_and_defaults_to_ninety(self) -> None:
         self.assertEqual(
             self.chain.contract.functions.fuzzyThresholdPercent().call(), 90
+        )
+        self.assertFalse(
+            self.chain.contract.functions.fuzzyThresholdConfigured().call()
         )
         for invalid_threshold in (0, 101):
             with self.subTest(invalid_threshold=invalid_threshold):
@@ -295,8 +355,15 @@ class LocalChainBatchTests(unittest.TestCase):
         self.assertEqual(
             self.chain.contract.functions.fuzzyThresholdPercent().call(), 85
         )
+        self.assertTrue(
+            self.chain.contract.functions.fuzzyThresholdConfigured().call()
+        )
+        with self.assertRaisesRegex(ContractLogicError, "already configured"):
+            self.chain.contract.functions.setFuzzyThresholdPercent(80).call(
+                {"from": self.accounts[0]}
+            )
 
-    def test_manufacturer_and_distributor_can_update_shared_fuzzy_threshold(self) -> None:
+    def test_stakeholder_can_set_shared_fuzzy_threshold_once(self) -> None:
         self.chain.configure_batch_size(2)
         admin_nonce = self.chain.web3.eth.get_transaction_count(self.accounts[0])
         for index in (1, 2):
@@ -319,19 +386,22 @@ class LocalChainBatchTests(unittest.TestCase):
         manufacturer_call = self.chain.contract.functions.setFuzzyThresholdPercent(80)
         distributor_call = self.chain.contract.functions.setFuzzyThresholdPercent(75)
         manufacturer_call.call({"from": self.accounts[1]})
-        distributor_call.call({"from": self.accounts[2]})
-        for index, function in ((1, manufacturer_call), (2, distributor_call)):
-            calldata = function._encode_transaction_data()
-            self._submit_signed(
-                index,
-                self.chain.web3.eth.get_transaction_count(self.accounts[index]),
-                self.chain.contract_address,
-                calldata,
-            )
+        calldata = manufacturer_call._encode_transaction_data()
+        self._submit_signed(
+            1,
+            self.chain.web3.eth.get_transaction_count(self.accounts[1]),
+            self.chain.contract_address,
+            calldata,
+        )
         self.chain.process_pending()
 
         self.assertEqual(
-            self.chain.contract.functions.fuzzyThresholdPercent().call(), 75
+            self.chain.contract.functions.fuzzyThresholdPercent().call(), 80
+        )
+        with self.assertRaisesRegex(ContractLogicError, "already configured"):
+            distributor_call.call({"from": self.accounts[2]})
+        self.assertTrue(
+            self.chain.contract.functions.fuzzyThresholdConfigured().call()
         )
 
     def test_ten_type_two_registrations_mine_as_one_batch(self) -> None:
@@ -442,7 +512,7 @@ class LocalChainBatchTests(unittest.TestCase):
 
     def test_eth_get_logs_translates_json_rpc_block_filter_keys(self) -> None:
         topic = Web3.keccak(
-            text="ProductQgrams(bytes32,uint256,uint256,bytes32[])"
+            text="ProductQgramBitPositions(bytes32,uint256,uint256,bytes)"
         ).hex()
         response = self.chain.handle_rpc(
             {
@@ -539,6 +609,12 @@ class LocalChainBatchTests(unittest.TestCase):
         token = self.chain.authenticate("manufacturer", "manufacturer-password-1")
         self.assertIsNotNone(token)
 
+        balance_response = self.chain.provider.make_request(
+            "anvil_setBalance",
+            [self.accounts[1], "0x0"],
+        )
+        self.assertNotIn("error", balance_response)
+
         commitments = [
             Web3.to_hex(sample_commitment("backend-signing", number))
             for number in (1, 2)
@@ -548,7 +624,7 @@ class LocalChainBatchTests(unittest.TestCase):
             "registerProduct",
             {
                 "commitment": commitments[0],
-                "qgramHashes": ["0x" + "11" * 32],
+                "qgramBitPositions": "0x000100020003",
             },
         )
         pending = list(self.chain.pending_transactions.values())
@@ -556,11 +632,12 @@ class LocalChainBatchTests(unittest.TestCase):
         self.assertEqual([item["nonce"] for item in pending], [0])
         self.assertGreaterEqual(pending[0]["gas"], 4_000_000)
         self.assertTrue(first_result["pending"])
+        self.assertGreater(self.chain.web3.eth.get_balance(self.accounts[1]), 0)
 
         second_result = self.chain.submit_contract_transaction(
             token,
             "registerProduct",
-            {"commitment": commitments[1], "qgramHashes": []},
+            {"commitment": commitments[1], "qgramBitPositions": "0x"},
         )
         self.assertFalse(second_result["pending"])
         self.assertEqual(
@@ -579,6 +656,117 @@ class LocalChainBatchTests(unittest.TestCase):
                 self.chain.web3.eth.get_transaction_receipt(result["hash"])["status"],
                 1,
             )
+
+    def test_pending_gas_estimate_handles_qgram_tree_growth(self) -> None:
+        role_data = self.chain.contract.functions.setStakeholderRole(
+            self.accounts[1], 1
+        )._encode_transaction_data()
+        self._submit_signed(
+            0,
+            self.chain.web3.eth.get_transaction_count(self.accounts[0]),
+            self.chain.contract_address,
+            role_data,
+        )
+        self.chain.process_pending()
+        self.chain.configure_batch_size(2)
+        self.chain.users = {
+            "manufacturer": {
+                "username": "manufacturer",
+                "passwordHash": hash_password("manufacturer-password-1"),
+                "accountIndex": 1,
+            }
+        }
+        token = self.chain.authenticate("manufacturer", "manufacturer-password-1")
+        self.assertIsNotNone(token)
+
+        total_qgram_blocks = 13
+        for block_index in range(total_qgram_blocks):
+            batch_hashes = []
+            for product_index in range(2):
+                product_number = block_index * 2 + product_index
+                positions = encode_qgram_bit_positions(
+                    [
+                        Web3.keccak(
+                            text=f"pending-tree-gas-{product_number}-{qgram_index}"
+                        )
+                        for qgram_index in range(58)
+                    ]
+                )
+                result = self.chain.submit_contract_transaction(
+                    token,
+                    "registerProduct",
+                    {
+                        "commitment": Web3.to_hex(
+                            sample_commitment("pending-tree-gas", product_number)
+                        ),
+                        "qgramBitPositions": "0x" + positions.hex(),
+                        "csvRowNumber": product_number + 2,
+                    },
+                )
+                batch_hashes.append(result["hash"])
+
+            receipts = [
+                self.chain.web3.eth.get_transaction_receipt(transaction_hash)
+                for transaction_hash in batch_hashes
+            ]
+            self.assertTrue(all(receipt["status"] == 1 for receipt in receipts))
+            self.assertEqual(
+                receipts[0]["blockNumber"],
+                receipts[1]["blockNumber"],
+            )
+
+        query_positions = encode_qgram_bit_positions([Web3.keccak(text="query")])
+        _, indexed_block_count, _ = (
+            self.chain.contract.functions.getQgramCandidateBlocks(
+                query_positions,
+                1,
+                0,
+                16,
+            ).call()
+        )
+        self.assertEqual(indexed_block_count, total_qgram_blocks)
+
+    def test_receipt_diagnostics_identify_out_of_gas_csv_row(self) -> None:
+        gas_limit = 4_000_000
+        pending_transaction = {
+            "csvRowNumber": 121,
+            "commitment": Web3.to_hex(sample_commitment("failed-row", 121)),
+        }
+        with (
+            patch.object(
+                self.chain.web3.eth,
+                "get_transaction",
+                return_value={
+                    "gas": gas_limit,
+                    "from": self.accounts[1],
+                    "to": self.chain.contract_address,
+                    "nonce": 5,
+                },
+            ),
+            patch.object(
+                self.chain.web3.provider,
+                "make_request",
+                return_value={
+                    "result": {
+                        "failed": True,
+                        "gas": gas_limit,
+                        "return": "0x",
+                    }
+                },
+            ),
+            patch.object(self.chain, "_infer_registration_revert", return_value=""),
+        ):
+            diagnostics = self.chain._receipt_diagnostics(
+                "0x" + "1" * 64,
+                {
+                    "gasUsed": gas_limit,
+                    "status": 0,
+                },
+                pending_transaction,
+            )
+
+        self.assertIn("Out of gas", diagnostics["revertReason"])
+        self.assertEqual(diagnostics["csvRowNumber"], 121)
 
     def test_unlocked_eth_send_transaction_is_disabled(self) -> None:
         response = self.chain.handle_rpc(
@@ -678,7 +866,7 @@ class LocalChainBatchTests(unittest.TestCase):
                         "operation": "registerProduct",
                         "arguments": {
                             "commitment": "0x" + "0" * 64,
-                            "qgramHashes": [],
+                            "qgramBitPositions": "0x",
                         },
                     }
                 ),

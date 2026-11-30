@@ -88,16 +88,6 @@ h1 span { color: var(--mint); }
 .notice-card { border-color: #235e5a; background: #102629; }
 .notice-card p { margin: 8px 0 10px; color: #bfd0d4; line-height: 1.55; }
 .notice-card small, .muted, small { color: var(--muted); }
-.complexity-explanation {
-  display: grid;
-  gap: 6px;
-  margin-top: 12px;
-  padding: 12px 14px;
-  border-left: 2px solid var(--border-bright);
-  background: var(--surface-inset);
-}
-.complexity-explanation strong { color: var(--text); }
-
 .section-title {
   display: flex;
   align-items: center;
@@ -202,6 +192,8 @@ button:disabled { opacity: .56; cursor: not-allowed; transform: none; }
 .result-card { margin-top: 17px; padding: 16px; border-radius: 11px; line-height: 1.5; }
 .result-card p { margin: 7px 0; }
 .result-card small { display: block; margin-top: 7px; }
+.verification-metrics td:last-child { text-align: right; }
+.verification-metrics td small { white-space: normal; }
 .account-session { display: flex; align-items: center; gap: 12px; }
 .account-session span { color: var(--muted); font-size: 12px; }
 .auth-panel { max-width: 760px; margin: 28px auto; }
@@ -267,6 +259,12 @@ tbody tr:last-child td { border-bottom: 0; }
 .modal-form { margin: 14px 0; }
 .ledger-actions { display: flex; justify-content: flex-end; margin: -12px 0 8px; }
 .modal-panel .table-scroll { max-height: 58vh; }
+.bloom-detail-cell { white-space: normal; }
+.bloom-detail { min-width: 600px; white-space: normal; line-height: 1.5; }
+.bloom-detail h3 { margin: 8px 0; font-size: 13px; }
+.bloom-detail p { white-space: normal; }
+.bloom-position-list { max-height: 34vh; overflow: auto; padding: 9px; border-radius: 7px; color: #a9bac9; background: rgba(10, 20, 32, .55); font-family: monospace; overflow-wrap: anywhere; white-space: normal; }
+.dice-equation { max-width: 240px; color: #a9bac9; white-space: normal; }
 
 footer {
   display: flex;

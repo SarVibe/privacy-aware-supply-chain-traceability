@@ -15,6 +15,7 @@ $PythonExecutable = Join-Path $ProjectRoot "backend\venv313\Scripts\python.exe"
 $StatePath = Join-Path $ProjectRoot "backend\data\anvil-state.json"
 $DeploymentPath = Join-Path $ProjectRoot "backend\data\pharmachain-deployment.json"
 $ChainId = 131277322940537
+$BlockGasLimit = 100000000
 $Mnemonic = "test test test test test test test test test test test junk"
 
 if (-not (Test-Path $AnvilExecutable)) {
@@ -58,6 +59,7 @@ if (Test-Path $DeploymentPath) {
 
 $AnvilArgumentList = "--chain-id $ChainId --accounts 10 --balance 10000 " +
     "--mnemonic `"$Mnemonic`" --host 127.0.0.1 --port 8546 " +
+    "--gas-limit $BlockGasLimit " +
     "--dump-state `"$StatePath`""
 
 $AnvilProcess = Start-Process -FilePath $AnvilExecutable `

@@ -26,9 +26,43 @@ contract PharmaSupplyChain {
         bool exists;
     }
 
+    struct QgramScreenQuery {
+        bytes packedPositions;
+        uint256 queryQgramCount;
+        uint256 minimumMatches;
+        uint256 firstBlockIndex;
+        uint256 endBlockIndex;
+    }
+
+    struct QgramGasBreakdown {
+        uint256 hierarchyNodeAccessGas;
+        uint256 bloomFilterStorageReadGas;
+        uint256 bitPositionCalculationGas;
+        uint256 membershipCheckGas;
+        uint256 thresholdEvaluationGas;
+        uint256 candidateCollectionGas;
+    }
+
+    struct QgramScreenTraversal {
+        uint256[] nodeStack;
+        uint256[] candidateBlocks;
+        uint256 stackLength;
+        uint256 candidateCount;
+        uint256 nodesVisited;
+        QgramGasBreakdown gasBreakdown;
+    }
+
+    struct QgramScreenResult {
+        uint256[] candidateBlocks;
+        uint256 totalBlocks;
+        uint256 nodesVisited;
+        QgramGasBreakdown gasBreakdown;
+    }
+
     uint256 private constant BLOOM_WORDS = 8;
     uint256 private constant BLOOM_BITS = BLOOM_WORDS * 256;
-    // Q-gram hashes are already Keccak outputs; one bit keeps writes bounded.
+    // Q-gram hashes are already Keccak outputs. Three derived positions are
+    // probed per q-gram during block-level Bloom screening.
     uint256 private constant QGRAM_BLOOM_WORDS = 128;
     uint256 private constant QGRAM_BLOOM_BITS = QGRAM_BLOOM_WORDS * 256;
     uint256 private constant MAX_QGRAMS = 256;
@@ -38,13 +72,18 @@ contract PharmaSupplyChain {
     address public immutable administrator;
     IGroth16Verifier public immutable verifier;
     uint8 public fuzzyThresholdPercent = 90;
+    bool public fuzzyThresholdConfigured;
 
     mapping(address => StakeholderRole) public stakeholderRoles;
     mapping(bytes32 => ProductRecord) private products;
     mapping(uint256 => uint256[BLOOM_WORDS]) private groupBloomFilters;
     mapping(uint256 => uint256[QGRAM_BLOOM_WORDS]) private blockQgramBloomFilters;
     mapping(uint256 => bool) private hasQgramBloomBlock;
+    mapping(uint256 => uint256) private qgramBloomBlockIndices;
+    mapping(uint256 => mapping(uint256 => uint256[QGRAM_BLOOM_WORDS]))
+        private qgramTreeBloomFilters;
     uint256[] private qgramBloomBlockNumbers;
+    uint256 private qgramBloomTreeDepth;
     bytes32[] private productCommitments;
 
     event StakeholderRoleUpdated(address indexed stakeholder, StakeholderRole role);
@@ -54,11 +93,11 @@ contract PharmaSupplyChain {
         uint256 indexed blockNumber,
         uint256 bloomGroup
     );
-    event ProductQgrams(
+    event ProductQgramBitPositions(
         bytes32 indexed commitment,
         uint256 indexed bloomGroup,
         uint256 indexed blockNumber,
-        bytes32[] qgramHashes
+        bytes bitPositions
     );
     event ShipmentInitiated(
         bytes32 indexed commitment,
@@ -108,20 +147,20 @@ contract PharmaSupplyChain {
     }
 
     function registerProduct(bytes32 commitment) external onlyManufacturer {
-        _registerProduct(commitment, new bytes32[](0));
+        _registerProduct(commitment, new bytes(0));
     }
 
     function registerProduct(
         bytes32 commitment,
-        bytes32[] calldata qgramHashes
+        bytes calldata qgramBitPositions
     ) external onlyManufacturer {
-        require(qgramHashes.length <= MAX_QGRAMS, "Too many q-grams");
-        _registerProduct(commitment, qgramHashes);
+        _validateQgramBitPositions(qgramBitPositions);
+        _registerProduct(commitment, qgramBitPositions);
     }
 
     function _registerProduct(
         bytes32 commitment,
-        bytes32[] memory qgramHashes
+        bytes memory qgramBitPositions
     ) private {
         require(commitment != bytes32(0), "Commitment cannot be zero");
         require(!products[commitment].exists, "Product already registered");
@@ -141,17 +180,40 @@ contract PharmaSupplyChain {
         _addToGroupBloom(bloomGroup, commitment);
 
         emit ProductRegistered(commitment, msg.sender, block.number, bloomGroup);
-        if (qgramHashes.length > 0) {
-            if (!hasQgramBloomBlock[block.number]) {
+        if (qgramBitPositions.length > 0) {
+            uint256 blockIndex;
+            uint256 previousTreeDepth = qgramBloomTreeDepth;
+            bool newQgramBlock = !hasQgramBloomBlock[block.number];
+            if (newQgramBlock) {
+                blockIndex = qgramBloomBlockNumbers.length;
                 hasQgramBloomBlock[block.number] = true;
+                qgramBloomBlockIndices[block.number] = blockIndex + 1;
                 qgramBloomBlockNumbers.push(block.number);
+            } else {
+                blockIndex = qgramBloomBlockIndices[block.number] - 1;
             }
-            _addToBlockQgramBloom(block.number, qgramHashes);
-            emit ProductQgrams(
+            _addToBlockQgramBloom(block.number, qgramBitPositions);
+            for (uint256 level = 1; level <= previousTreeDepth; level++) {
+                _addToQgramTreeNode(
+                    level,
+                    blockIndex >> level,
+                    qgramBitPositions
+                );
+            }
+            if (newQgramBlock) {
+                uint256 newTreeDepth = _qgramTreeDepth(
+                    qgramBloomBlockNumbers.length
+                );
+                if (newTreeDepth > previousTreeDepth) {
+                    _mergeQgramTreeNode(newTreeDepth, 0);
+                    qgramBloomTreeDepth = newTreeDepth;
+                }
+            }
+            emit ProductQgramBitPositions(
                 commitment,
                 bloomGroup,
                 block.number,
-                qgramHashes
+                qgramBitPositions
             );
         }
     }
@@ -162,24 +224,78 @@ contract PharmaSupplyChain {
                 stakeholderRoles[msg.sender] != StakeholderRole.None,
             "Authorized stakeholder required"
         );
+        require(!fuzzyThresholdConfigured, "Fuzzy threshold already configured");
         require(threshold > 0 && threshold <= 100, "Threshold must be 1-100");
         fuzzyThresholdPercent = threshold;
+        fuzzyThresholdConfigured = true;
     }
 
     // minimumMatches is ceil(|A| * blockThreshold / 100) for block-level screening:
     // |A intersect B| / |A| >= blockThreshold.
     function getQgramCandidateBlocks(
-        bytes32[] calldata queryQgramHashes,
+        bytes calldata queryQgramBitPositions,
         uint256 minimumMatches,
         uint256 firstBlockIndex,
         uint256 blockLimit
     ) external view returns (
         uint256[] memory candidateBlocks,
-        uint256 totalBlocks
+        uint256 totalBlocks,
+        uint256 nodesVisited
     ) {
+        QgramScreenResult memory result = _getQgramCandidateBlocks(
+            queryQgramBitPositions,
+            minimumMatches,
+            firstBlockIndex,
+            blockLimit,
+            false
+        );
+        return (result.candidateBlocks, result.totalBlocks, result.nodesVisited);
+    }
+
+    function getQgramCandidateBlocksWithGasBreakdown(
+        bytes calldata queryQgramBitPositions,
+        uint256 minimumMatches,
+        uint256 firstBlockIndex,
+        uint256 blockLimit
+    ) external view returns (
+        uint256[] memory candidateBlocks,
+        uint256 totalBlocks,
+        uint256 nodesVisited,
+        uint256[6] memory gasByOperation
+    ) {
+        QgramScreenResult memory result = _getQgramCandidateBlocks(
+            queryQgramBitPositions,
+            minimumMatches,
+            firstBlockIndex,
+            blockLimit,
+            true
+        );
+        gasByOperation[0] = result.gasBreakdown.hierarchyNodeAccessGas;
+        gasByOperation[1] = result.gasBreakdown.bloomFilterStorageReadGas;
+        gasByOperation[2] = result.gasBreakdown.bitPositionCalculationGas;
+        gasByOperation[3] = result.gasBreakdown.membershipCheckGas;
+        gasByOperation[4] = result.gasBreakdown.thresholdEvaluationGas;
+        gasByOperation[5] = result.gasBreakdown.candidateCollectionGas;
+        return (
+            result.candidateBlocks,
+            result.totalBlocks,
+            result.nodesVisited,
+            gasByOperation
+        );
+    }
+
+    function _getQgramCandidateBlocks(
+        bytes calldata queryQgramBitPositions,
+        uint256 minimumMatches,
+        uint256 firstBlockIndex,
+        uint256 blockLimit,
+        bool measureGas
+    ) private view returns (QgramScreenResult memory result) {
+        _validateQgramBitPositions(queryQgramBitPositions);
+        uint256 queryQgramCount = queryQgramBitPositions.length / 6;
         require(
-            queryQgramHashes.length > 0 &&
-                queryQgramHashes.length <= MAX_QGRAMS,
+            queryQgramCount > 0 &&
+                queryQgramCount <= MAX_QGRAMS,
             "Invalid query q-gram count"
         );
         require(minimumMatches > 0, "Minimum matches must be positive");
@@ -189,49 +305,185 @@ contract PharmaSupplyChain {
             "Invalid block screen range"
         );
 
-        totalBlocks = qgramBloomBlockNumbers.length;
+        result.totalBlocks = qgramBloomBlockNumbers.length;
+        result.candidateBlocks = new uint256[](0);
         if (
-            minimumMatches > queryQgramHashes.length ||
-            firstBlockIndex >= totalBlocks
+            minimumMatches > queryQgramCount ||
+            firstBlockIndex >= result.totalBlocks
         ) {
-            return (new uint256[](0), totalBlocks);
+            return result;
         }
 
         uint256 endBlockIndex = firstBlockIndex + blockLimit;
-        if (endBlockIndex > totalBlocks) endBlockIndex = totalBlocks;
-        candidateBlocks = new uint256[](endBlockIndex - firstBlockIndex);
-        uint256 candidateCount;
-        for (
-            uint256 index = firstBlockIndex;
-            index < endBlockIndex;
-            index++
-        ) {
-            uint256 blockNumber = qgramBloomBlockNumbers[index];
-            uint256 matches;
-            for (
-                uint256 queryIndex;
-                queryIndex < queryQgramHashes.length;
-                queryIndex++
-            ) {
-                uint256 bitIndex =
-                    uint256(queryQgramHashes[queryIndex]) %
-                    QGRAM_BLOOM_BITS;
-                if (
-                    (blockQgramBloomFilters[blockNumber][bitIndex / 256] &
-                        (uint256(1) << (bitIndex % 256))) != 0
-                ) {
-                    matches++;
-                    if (matches >= minimumMatches) break;
-                }
+        if (endBlockIndex > result.totalBlocks) endBlockIndex = result.totalBlocks;
+        uint256 screenStartGas;
+        if (measureGas) screenStartGas = gasleft();
+        (
+            result.candidateBlocks,
+            result.nodesVisited,
+            result.gasBreakdown
+        ) = _screenQgramTreePage(
+            queryQgramBitPositions,
+            minimumMatches,
+            firstBlockIndex,
+            endBlockIndex,
+            measureGas
+        );
+        if (measureGas) {
+            result.gasBreakdown.hierarchyNodeAccessGas =
+                screenStartGas -
+                gasleft() -
+                result.gasBreakdown.bloomFilterStorageReadGas -
+                result.gasBreakdown.bitPositionCalculationGas -
+                result.gasBreakdown.membershipCheckGas -
+                result.gasBreakdown.thresholdEvaluationGas -
+                result.gasBreakdown.candidateCollectionGas;
+        }
+    }
+
+    function _screenQgramTreePage(
+        bytes calldata packedPositions,
+        uint256 minimumMatches,
+        uint256 firstBlockIndex,
+        uint256 endBlockIndex,
+        bool measureGas
+    ) private view returns (
+        uint256[] memory candidateBlocks,
+        uint256 nodesVisited,
+        QgramGasBreakdown memory gasBreakdown
+    ) {
+        QgramScreenQuery memory query = QgramScreenQuery({
+            packedPositions: packedPositions,
+            queryQgramCount: packedPositions.length / 6,
+            minimumMatches: minimumMatches,
+            firstBlockIndex: firstBlockIndex,
+            endBlockIndex: endBlockIndex
+        });
+        uint256 treeDepth = qgramBloomTreeDepth;
+        QgramScreenTraversal memory traversal;
+        traversal.candidateBlocks = new uint256[](
+            endBlockIndex - firstBlockIndex
+        );
+        traversal.nodesVisited = 1;
+        if (!_queryQgramMatchesNode(
+            query,
+            traversal,
+            treeDepth,
+            0,
+            measureGas
+        )) {
+            uint256 collectionStartGas;
+            if (measureGas) collectionStartGas = gasleft();
+            _resizeCandidateBlocks(traversal.candidateBlocks, 0);
+            if (measureGas) {
+                traversal.gasBreakdown.candidateCollectionGas +=
+                    collectionStartGas -
+                    gasleft();
             }
-            if (matches >= minimumMatches) {
-                candidateBlocks[candidateCount] = blockNumber;
-                candidateCount++;
-            }
+            return (
+                traversal.candidateBlocks,
+                traversal.nodesVisited,
+                traversal.gasBreakdown
+            );
         }
 
+        if (treeDepth == 0) {
+            uint256 collectionStartGas;
+            if (measureGas) collectionStartGas = gasleft();
+            traversal.candidateBlocks[0] = qgramBloomBlockNumbers[0];
+            _resizeCandidateBlocks(traversal.candidateBlocks, 1);
+            if (measureGas) {
+                traversal.gasBreakdown.candidateCollectionGas +=
+                    collectionStartGas -
+                    gasleft();
+            }
+            return (
+                traversal.candidateBlocks,
+                traversal.nodesVisited,
+                traversal.gasBreakdown
+            );
+        }
+
+        uint256 stackCapacity =
+            (endBlockIndex - firstBlockIndex) * 2 + treeDepth * 2 + 2;
+        traversal.nodeStack = new uint256[](stackCapacity);
+        traversal.stackLength = 1;
+        traversal.nodeStack[0] = treeDepth;
+
+        while (traversal.stackLength > 0) {
+            uint256 node = traversal.nodeStack[--traversal.stackLength];
+            _visitQgramTreeNodeChildren(query, traversal, node, measureGas);
+        }
+
+        uint256 collectionStartGas;
+        if (measureGas) collectionStartGas = gasleft();
+        _resizeCandidateBlocks(
+            traversal.candidateBlocks,
+            traversal.candidateCount
+        );
+        if (measureGas) {
+            traversal.gasBreakdown.candidateCollectionGas +=
+                collectionStartGas -
+                gasleft();
+        }
+        candidateBlocks = traversal.candidateBlocks;
+        nodesVisited = traversal.nodesVisited;
+        gasBreakdown = traversal.gasBreakdown;
+    }
+
+    function _resizeCandidateBlocks(
+        uint256[] memory candidateBlocks,
+        uint256 candidateCount
+    ) private pure {
         assembly ("memory-safe") {
             mstore(candidateBlocks, candidateCount)
+        }
+    }
+
+    function _visitQgramTreeNodeChildren(
+        QgramScreenQuery memory query,
+        QgramScreenTraversal memory traversal,
+        uint256 node,
+        bool measureGas
+    ) private view {
+        uint256 childLevel = (node & 0xff) - 1;
+        uint256 nodeIndex = node >> 8;
+        for (uint256 childOffset = 2; childOffset > 0; childOffset--) {
+            uint256 childIndex = nodeIndex * 2 + childOffset - 1;
+            uint256 childStart = childIndex << childLevel;
+            uint256 childEnd = childStart + (uint256(1) << childLevel);
+            if (
+                childStart >= query.endBlockIndex ||
+                childEnd <= query.firstBlockIndex
+            ) {
+                continue;
+            }
+
+            traversal.nodesVisited++;
+            if (!_queryQgramMatchesNode(
+                query,
+                traversal,
+                childLevel,
+                childIndex,
+                measureGas
+            )) {
+                continue;
+            }
+            if (childLevel == 0) {
+                uint256 collectionStartGas;
+                if (measureGas) collectionStartGas = gasleft();
+                traversal.candidateBlocks[traversal.candidateCount] =
+                    qgramBloomBlockNumbers[childIndex];
+                traversal.candidateCount++;
+                if (measureGas) {
+                    traversal.gasBreakdown.candidateCollectionGas +=
+                        collectionStartGas -
+                        gasleft();
+                }
+            } else {
+                traversal.nodeStack[traversal.stackLength++] =
+                    (childIndex << 8) | childLevel;
+            }
         }
     }
 
@@ -375,17 +627,250 @@ contract PharmaSupplyChain {
         _setBit(bloomGroup, third);
     }
 
+    function _validateQgramBitPositions(
+        bytes calldata qgramBitPositions
+    ) private pure {
+        require(
+            qgramBitPositions.length % 6 == 0,
+            "Invalid q-gram bit-position encoding"
+        );
+        require(
+            qgramBitPositions.length / 6 <= MAX_QGRAMS,
+            "Too many q-grams"
+        );
+        for (
+            uint256 offset;
+            offset < qgramBitPositions.length;
+            offset += 2
+        ) {
+            require(
+                _readCalldataBitPosition(qgramBitPositions, offset) <
+                    QGRAM_BLOOM_BITS,
+                "Q-gram bit position out of range"
+            );
+        }
+    }
+
+    function _readCalldataBitPosition(
+        bytes calldata packedPositions,
+        uint256 byteOffset
+    ) private pure returns (uint256 position) {
+        assembly ("memory-safe") {
+            position := shr(
+                240,
+                calldataload(add(packedPositions.offset, byteOffset))
+            )
+        }
+    }
+
+    function _queryQgramMatchesNode(
+        QgramScreenQuery memory query,
+        QgramScreenTraversal memory traversal,
+        uint256 level,
+        uint256 nodeIndex,
+        bool measureGas
+    ) private view returns (bool) {
+        uint256 matches;
+        for (
+            uint256 queryIndex;
+            queryIndex < query.queryQgramCount;
+            queryIndex++
+        ) {
+            uint256 positionOffset;
+            uint256 bitIndex1;
+            uint256 bitIndex2;
+            uint256 bitIndex3;
+            if (measureGas) {
+                uint256 calculationStartGas = gasleft();
+                positionOffset = queryIndex * 6;
+                bitIndex1 = _readMemoryBitPosition(
+                    query.packedPositions,
+                    positionOffset
+                );
+                bitIndex2 = _readMemoryBitPosition(
+                    query.packedPositions,
+                    positionOffset + 2
+                );
+                bitIndex3 = _readMemoryBitPosition(
+                    query.packedPositions,
+                    positionOffset + 4
+                );
+                traversal.gasBreakdown.bitPositionCalculationGas +=
+                    calculationStartGas -
+                    gasleft();
+            } else {
+                positionOffset = queryIndex * 6;
+                bitIndex1 = _readMemoryBitPosition(
+                    query.packedPositions,
+                    positionOffset
+                );
+                bitIndex2 = _readMemoryBitPosition(
+                    query.packedPositions,
+                    positionOffset + 2
+                );
+                bitIndex3 = _readMemoryBitPosition(
+                    query.packedPositions,
+                    positionOffset + 4
+                );
+            }
+            if (
+                _qgramNodeBitIsSet(
+                    level,
+                    nodeIndex,
+                    bitIndex1,
+                    traversal.gasBreakdown,
+                    measureGas
+                ) &&
+                _qgramNodeBitIsSet(
+                    level,
+                    nodeIndex,
+                    bitIndex2,
+                    traversal.gasBreakdown,
+                    measureGas
+                ) &&
+                _qgramNodeBitIsSet(
+                    level,
+                    nodeIndex,
+                    bitIndex3,
+                    traversal.gasBreakdown,
+                    measureGas
+                )
+            ) {
+                uint256 thresholdStartGas;
+                if (measureGas) thresholdStartGas = gasleft();
+                matches++;
+                bool thresholdReached = matches >= query.minimumMatches;
+                if (measureGas) {
+                    traversal.gasBreakdown.thresholdEvaluationGas +=
+                        thresholdStartGas -
+                        gasleft();
+                }
+                if (thresholdReached) return true;
+            }
+        }
+        return false;
+    }
+
+    function _readMemoryBitPosition(
+        bytes memory packedPositions,
+        uint256 byteOffset
+    ) private pure returns (uint256) {
+        return
+            (uint256(uint8(packedPositions[byteOffset])) << 8) |
+            uint256(uint8(packedPositions[byteOffset + 1]));
+    }
+
     function _addToBlockQgramBloom(
         uint256 blockNumber,
-        bytes32[] memory qgramHashes
+        bytes memory qgramBitPositions
     ) private {
-        for (uint256 index; index < qgramHashes.length; index++) {
-            uint256 bitIndex =
-                uint256(qgramHashes[index]) %
-                QGRAM_BLOOM_BITS;
-            blockQgramBloomFilters[blockNumber][bitIndex / 256] |=
-                uint256(1) <<
-                (bitIndex % 256);
+        for (uint256 offset; offset < qgramBitPositions.length; offset += 6) {
+            uint256 bitIndex1 = _readMemoryBitPosition(
+                qgramBitPositions,
+                offset
+            );
+            uint256 bitIndex2 = _readMemoryBitPosition(
+                qgramBitPositions,
+                offset + 2
+            );
+            uint256 bitIndex3 = _readMemoryBitPosition(
+                qgramBitPositions,
+                offset + 4
+            );
+            blockQgramBloomFilters[blockNumber][bitIndex1 / 256] |=
+                (uint256(1) << (bitIndex1 % 256));
+            blockQgramBloomFilters[blockNumber][bitIndex2 / 256] |=
+                (uint256(1) << (bitIndex2 % 256));
+            blockQgramBloomFilters[blockNumber][bitIndex3 / 256] |=
+                (uint256(1) << (bitIndex3 % 256));
+        }
+    }
+
+    function _addToQgramTreeNode(
+        uint256 level,
+        uint256 nodeIndex,
+        bytes memory qgramBitPositions
+    ) private {
+        for (uint256 offset; offset < qgramBitPositions.length; offset += 2) {
+            uint256 bitIndex = _readMemoryBitPosition(qgramBitPositions, offset);
+            qgramTreeBloomFilters[level][nodeIndex][bitIndex / 256] |=
+                uint256(1) << (bitIndex % 256);
+        }
+    }
+
+    function _mergeQgramTreeNode(uint256 level, uint256 nodeIndex) private {
+        uint256 childLevel = level - 1;
+        uint256 firstChildIndex = nodeIndex * 2;
+        for (uint256 wordIndex; wordIndex < QGRAM_BLOOM_WORDS; wordIndex++) {
+            qgramTreeBloomFilters[level][nodeIndex][wordIndex] =
+                _qgramNodeWord(childLevel, firstChildIndex, wordIndex) |
+                _qgramNodeWord(childLevel, firstChildIndex + 1, wordIndex);
+        }
+    }
+
+    function _qgramNodeWord(
+        uint256 level,
+        uint256 nodeIndex,
+        uint256 wordIndex
+    ) private view returns (uint256) {
+        if (level == 0) {
+            uint256 blockNumber = qgramBloomBlockNumbers[nodeIndex];
+            return blockQgramBloomFilters[blockNumber][wordIndex];
+        }
+        return qgramTreeBloomFilters[level][nodeIndex][wordIndex];
+    }
+
+    function _qgramNodeBitIsSet(
+        uint256 level,
+        uint256 nodeIndex,
+        uint256 bitIndex,
+        QgramGasBreakdown memory gasBreakdown,
+        bool measureGas
+    ) private view returns (bool) {
+        uint256 wordIndex;
+        uint256 bitOffset;
+        uint256 bitMask;
+        if (measureGas) {
+            uint256 calculationStartGas = gasleft();
+            wordIndex = bitIndex / 256;
+            bitOffset = bitIndex % 256;
+            bitMask = uint256(1) << bitOffset;
+            gasBreakdown.bitPositionCalculationGas +=
+                calculationStartGas -
+                gasleft();
+        } else {
+            wordIndex = bitIndex / 256;
+            bitOffset = bitIndex % 256;
+            bitMask = uint256(1) << bitOffset;
+        }
+
+        uint256 bloomWord;
+        if (measureGas) {
+            uint256 storageReadStartGas = gasleft();
+            bloomWord = _qgramNodeWord(level, nodeIndex, wordIndex);
+            gasBreakdown.bloomFilterStorageReadGas +=
+                storageReadStartGas -
+                gasleft();
+        } else {
+            bloomWord = _qgramNodeWord(level, nodeIndex, wordIndex);
+        }
+
+        if (measureGas) {
+            uint256 membershipStartGas = gasleft();
+            bool bitIsSet = (bloomWord & bitMask) != 0;
+            gasBreakdown.membershipCheckGas +=
+                membershipStartGas -
+                gasleft();
+            return bitIsSet;
+        }
+        return (bloomWord & bitMask) != 0;
+    }
+
+    function _qgramTreeDepth(uint256 blockCount) private pure returns (uint256 depth) {
+        uint256 capacity = 1;
+        while (capacity < blockCount) {
+            capacity <<= 1;
+            depth++;
         }
     }
 
@@ -394,6 +879,8 @@ contract PharmaSupplyChain {
             uint256(1) <<
             (bitIndex % 256);
     }
+
+
 
     function _bitIsSet(
         uint256 bloomGroup,

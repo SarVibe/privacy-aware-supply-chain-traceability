@@ -6,6 +6,7 @@ import re
 import secrets
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from http.cookies import CookieError, SimpleCookie
@@ -32,6 +33,8 @@ ROOT = PROJECT_ROOT
 CONTRACTS_DIR = PROJECT_ROOT / "blockchain" / "contracts"
 FRONTEND_DIR = PROJECT_ROOT / "frontend" / "dist"
 SOLC_VERSION = "0.8.24"
+ZK_CIRCUIT_VERSION = 3
+CONTRACT_VERSION = 2
 CHAIN_ID = 131277322940537
 RPC_HOST = "127.0.0.1"
 RPC_PORT = 8546
@@ -52,7 +55,7 @@ LEGACY_REGISTRATION_SELECTOR = Web3.to_hex(
     Web3.keccak(text="registerProduct(bytes32)")[:4]
 )
 QGRAM_REGISTRATION_SELECTOR = Web3.to_hex(
-    Web3.keccak(text="registerProduct(bytes32,bytes32[])")[:4]
+    Web3.keccak(text="registerProduct(bytes32,bytes)")[:4]
 )
 REGISTRATION_SELECTORS = {
     LEGACY_REGISTRATION_SELECTOR,
@@ -236,27 +239,46 @@ class LocalChain:
                 RPC_HOST,
                 "--port",
                 str(RPC_PORT),
+                "--gas-limit",
+                str(BLOCK_GAS_LIMIT),
             ]
             if ANVIL_STATE_PATH.is_file():
                 command.extend(["--load-state", str(ANVIL_STATE_PATH)])
             command.extend(["--dump-state", str(ANVIL_STATE_PATH)])
-            self.anvil_process = subprocess.Popen(
-                command,
-                cwd=str(ROOT),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            if self._anvil_is_listening():
-                break
-            if self.anvil_process is not None and self.anvil_process.poll() is not None:
-                raise RuntimeError(
-                    f"Anvil exited during startup with code "
-                    f"{self.anvil_process.returncode}"
+            with tempfile.TemporaryFile() as stderr_log:
+                self.anvil_process = subprocess.Popen(
+                    command,
+                    cwd=str(ROOT),
+                    stdout=subprocess.DEVNULL,
+                    stderr=stderr_log,
                 )
-            time.sleep(0.1)
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    if self._anvil_is_listening():
+                        break
+                    if self.anvil_process.poll() is not None:
+                        stderr_log.seek(0)
+                        details = stderr_log.read().decode(
+                            "utf-8", errors="replace"
+                        ).strip()
+                        message = (
+                            f"Anvil exited during startup with code "
+                            f"{self.anvil_process.returncode}"
+                        )
+                        if details:
+                            message = f"{message}: {details}"
+                        if (
+                            ANVIL_STATE_PATH.is_file()
+                            and "failed to parse json file" in details.lower()
+                        ):
+                            message = (
+                                f"{message}. The saved Anvil state at "
+                                f"{ANVIL_STATE_PATH} is invalid and was left "
+                                "unchanged. Restore a known-good backup or "
+                                "intentionally reset the development chain."
+                            )
+                        raise RuntimeError(message)
+                    time.sleep(0.1)
         if not self._anvil_is_listening():
             raise RuntimeError("Timed out waiting for Anvil to start.")
 
@@ -308,6 +330,11 @@ class LocalChain:
                 transaction_hash,
                 pending_transaction,
             )
+        gas_used = int(receipt.get("gasUsed", 0))
+        if not revert_reason and gas_limit > 0 and gas_used >= gas_limit:
+            revert_reason = (
+                f"Out of gas: used all {gas_limit:,} gas available to the transaction"
+            )
 
         return {
             "hash": transaction_hash,
@@ -320,7 +347,7 @@ class LocalChain:
             or (transaction or {}).get("to"),
             "nonce": (pending_transaction or {}).get("nonce"),
             "gasLimit": gas_limit,
-            "gasUsed": int(receipt.get("gasUsed", 0)),
+            "gasUsed": gas_used,
             "effectiveGasPrice": int(receipt.get("effectiveGasPrice", 0)),
             "csvRowNumber": (pending_transaction or {}).get("csvRowNumber"),
             "commitment": (pending_transaction or {}).get("commitment"),
@@ -426,6 +453,35 @@ class LocalChain:
             for user in self.users.values()
         ]
 
+    def _ensure_anvil_sender_balance(
+        self, sender: str, required_balance: int
+    ) -> None:
+        if self.web3.eth.get_balance(sender) >= required_balance:
+            return
+
+        target_balance = max(
+            self.web3.to_wei(ANVIL_ACCOUNT_BALANCE, "ether"),
+            required_balance * 2,
+        )
+        response = self.provider.make_request(
+            "anvil_setBalance",
+            [sender, hex(target_balance)],
+        )
+        error = response.get("error")
+        if error:
+            details = (
+                error.get("message", "Unknown Anvil RPC error.")
+                if isinstance(error, dict)
+                else str(error)
+            )
+            raise RuntimeError(
+                f"Unable to replenish the local Anvil account balance: {details}"
+            )
+        if self.web3.eth.get_balance(sender) < required_balance:
+            raise RuntimeError(
+                "Anvil did not replenish the account enough to cover the transaction."
+            )
+
     def submit_contract_transaction(
         self, token: str, operation: str, arguments: dict[str, Any]
     ) -> dict[str, Any]:
@@ -438,12 +494,27 @@ class LocalChain:
         try:
             if operation == "registerProduct":
                 commitment = self._validated_bytes32(arguments, "commitment")
-                qgram_hashes = arguments.get("qgramHashes")
                 if (
-                    not isinstance(qgram_hashes, list)
-                    or len(qgram_hashes) > 256
+                    not isinstance(arguments.get("qgramBitPositions"), str)
+                    or not re.fullmatch(
+                        r"0x(?:[0-9a-fA-F]{12}){0,256}",
+                        arguments["qgramBitPositions"],
+                    )
                 ):
-                    raise ValueError("qgramHashes must be a list of at most 256 hashes.")
+                    raise ValueError(
+                        "qgramBitPositions must encode up to 256 groups of three 16-bit positions."
+                    )
+                qgram_bit_positions = bytes.fromhex(
+                    arguments["qgramBitPositions"][2:]
+                )
+                if any(
+                    int.from_bytes(qgram_bit_positions[offset : offset + 2], "big")
+                    >= 32768
+                    for offset in range(0, len(qgram_bit_positions), 2)
+                ):
+                    raise ValueError(
+                        "Q-gram Bloom bit positions must be between 0 and 32767."
+                    )
                 if commitment == b"\x00" * 32:
                     raise ValueError(
                         "Commitment cannot be zero."
@@ -462,12 +533,8 @@ class LocalChain:
                         "Product already registered. "
                         f"Commitment: {Web3.to_hex(commitment)}."
                     )
-                hashes = [
-                    self._validated_bytes32({"value": value}, "value")
-                    for value in qgram_hashes
-                ]
                 function = self.contract.functions.registerProduct(
-                    commitment, hashes
+                    commitment, qgram_bit_positions
                 )
             elif operation == "transferToDistributor":
                 commitment = self._validated_bytes32(arguments, "commitment")
@@ -503,6 +570,10 @@ class LocalChain:
                     raise PermissionError(
                         "Administrator, manufacturer, or distributor access is required."
                     )
+                if self.contract.functions.fuzzyThresholdConfigured().call():
+                    raise ValueError(
+                        "The fuzzy threshold has already been configured and cannot be changed."
+                    )
                 function = self.contract.functions.setFuzzyThresholdPercent(threshold)
             else:
                 raise ValueError("Unsupported contract transaction.")
@@ -512,7 +583,10 @@ class LocalChain:
         with self.lock:
             nonce = self._pending_nonce(sender)
             try:
-                gas_estimate = function.estimate_gas({"from": sender})
+                gas_estimate = function.estimate_gas(
+                    {"from": sender},
+                    block_identifier="pending",
+                )
             except ContractLogicError as error:
                 details = str(error)
                 if "missing revert data" in details.lower():
@@ -537,11 +611,7 @@ class LocalChain:
                 raise
             priority_fee = self.web3.eth.max_priority_fee
             if operation == "registerProduct":
-                registration_qgram_count = len(
-                    arguments.get("qgramHashes", [])
-                    if isinstance(arguments.get("qgramHashes", []), list)
-                    else []
-                )
+                registration_qgram_count = len(qgram_bit_positions) // 6
                 gas_limit = 4_000_000 if registration_qgram_count > 0 else 1_000_000
             else:
                 gas_limit = 1_000_000
@@ -566,6 +636,10 @@ class LocalChain:
                     ),
                 }
             )
+            required_balance = int(transaction.get("value", 0)) + (
+                int(transaction["gas"]) * int(transaction["maxFeePerGas"])
+            )
+            self._ensure_anvil_sender_balance(sender, required_balance)
             signed = Account.sign_transaction(
                 transaction,
                 self.account_keys[user["accountIndex"]],
@@ -581,13 +655,13 @@ class LocalChain:
                 raise ValueError(response["error"]["message"])
             transaction_hash = response["result"]
 
-            pending = self.pending_transactions.get(transaction_hash)
-            if pending is not None:
+            pending_transaction = self.pending_transactions.get(transaction_hash)
+            if pending_transaction is not None:
                 csv_row_number = arguments.get("csvRowNumber")
                 if isinstance(csv_row_number, int):
-                    pending["csvRowNumber"] = csv_row_number
+                    pending_transaction["csvRowNumber"] = csv_row_number
                 if operation == "registerProduct":
-                    pending["commitment"] = Web3.to_hex(commitment)
+                    pending_transaction["commitment"] = Web3.to_hex(commitment)
 
         self.process_pending()
         try:
@@ -598,7 +672,7 @@ class LocalChain:
             diagnostics = self._receipt_diagnostics(
                 transaction_hash,
                 receipt,
-                self.pending_transactions.get(transaction_hash),
+                pending_transaction,
             )
             logger.error(
                 "Transaction reverted | hash=%s | block=%s | nonce=%s | "
@@ -648,6 +722,8 @@ class LocalChain:
                 contract_address = Web3.to_checksum_address(metadata["supplyChain"])
                 if (
                     int(metadata["chainId"]) == CHAIN_ID
+                    and int(metadata.get("circuitVersion", 0)) == ZK_CIRCUIT_VERSION
+                    and int(metadata.get("contractVersion", 0)) == CONTRACT_VERSION
                     and len(self.web3.eth.get_code(verifier_address)) > 0
                     and len(self.web3.eth.get_code(contract_address)) > 0
                 ):
@@ -747,6 +823,8 @@ class LocalChain:
             json.dumps(
                 {
                     "chainId": CHAIN_ID,
+                    "circuitVersion": ZK_CIRCUIT_VERSION,
+                    "contractVersion": CONTRACT_VERSION,
                     "verifier": self.verifier_address,
                     "supplyChain": self.contract_address,
                 },
@@ -896,7 +974,8 @@ class LocalChain:
                 except (DecodingError, TypeError, ValueError):
                     continue
                 commitment = Web3.to_hex(decoded["commitment"]).lower()
-                if len(decoded["qgramHashes"]) > 256:
+                bit_positions = decoded["qgramBitPositions"]
+                if len(bit_positions) % 6 != 0 or len(bit_positions) // 6 > 256:
                     continue
             if commitment == ZERO_BYTES32 or commitment in pending_commitments:
                 continue

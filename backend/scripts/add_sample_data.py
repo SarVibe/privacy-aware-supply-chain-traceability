@@ -207,7 +207,7 @@ def main() -> int:
                     "commitment": Web3.to_hex(
                         sample_commitment(run_id, sample_number)
                     ),
-                    "qgramHashes": [],
+                    "qgramBitPositions": "0x",
                 },
             },
         )

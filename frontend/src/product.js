@@ -1,14 +1,41 @@
-import { keccak256, toUtf8Bytes } from "ethers";
-import { poseidon7 } from "poseidon-lite";
+import { keccak256, solidityPackedKeccak256, toUtf8Bytes } from "ethers";
+import { poseidon11 } from "poseidon-lite";
 
-export const DOSAGE_FORMS = ["Tablet", "Syrup", "Capsule", "Cream", "Injection"];
+export const DOSAGE_FORMS = [
+  "Tablet",
+  "Syrup",
+  "Capsule",
+  "Cream",
+  "Injection",
+  "Drops",
+  "Gel",
+  "Inhaler",
+  "Ointment",
+  "Other",
+  "Powder",
+  "Solution",
+  "Spray",
+  "Suspension"
+];
+export const QGRAM_BLOOM_FILTER_SIZE = 32768;
+const QGRAM_BLOOM_PROBE_COUNT = 3;
+const TEXT_CHUNK_BYTES = 31;
+const MAX_TEXT_BYTES = TEXT_CHUNK_BYTES * 2;
 
-export function textToField(value, label) {
+export function textToFields(value, label) {
   const bytes = new TextEncoder().encode(value.trim());
-  if (bytes.length === 0 || bytes.length > 31) {
-    throw new Error(`${label} must contain between 1 and 31 UTF-8 bytes.`);
+  if (bytes.length === 0 || bytes.length > MAX_TEXT_BYTES) {
+    throw new Error(`${label} must contain between 1 and ${MAX_TEXT_BYTES} UTF-8 bytes.`);
   }
-  return BigInt(`0x${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`);
+  const toField = (chunk) => chunk.reduce(
+    (field, byte, index) => field + (BigInt(byte) << BigInt(index * 8)),
+    0n
+  );
+  return {
+    chunk0: toField(bytes.slice(0, TEXT_CHUNK_BYTES)),
+    chunk1: toField(bytes.slice(TEXT_CHUNK_BYTES)),
+    length: bytes.length
+  };
 }
 
 export function priceToCents(value) {
@@ -38,10 +65,20 @@ export function productCircuitInput(product) {
   if (expiryDate <= manufacturingDate) {
     throw new Error("Expiry date must be later than manufacturing date.");
   }
+  const dosageFormIndex = DOSAGE_FORMS.indexOf(product.dosageForm);
+  if (dosageFormIndex === -1) {
+    throw new Error(`Dosage form must be one of: ${DOSAGE_FORMS.join(", ")}.`);
+  }
+  const productName = textToFields(product.productName, "Product name");
+  const manufacturerName = textToFields(product.manufacturerName, "Manufacturer name");
   return {
-    productName: textToField(product.productName, "Product name").toString(),
-    manufacturerName: textToField(product.manufacturerName, "Manufacturer name").toString(),
-    dosageForm: DOSAGE_FORMS.indexOf(product.dosageForm).toString(),
+    productNameChunk0: productName.chunk0.toString(),
+    productNameChunk1: productName.chunk1.toString(),
+    productNameLength: productName.length.toString(),
+    manufacturerNameChunk0: manufacturerName.chunk0.toString(),
+    manufacturerNameChunk1: manufacturerName.chunk1.toString(),
+    manufacturerNameLength: manufacturerName.length.toString(),
+    dosageForm: dosageFormIndex.toString(),
     manufacturingDate: manufacturingDate.toString(),
     expiryDate: expiryDate.toString(),
     priceCents: priceToCents(product.price).toString(),
@@ -67,35 +104,107 @@ export function productQgramHashes(product) {
   return [...qgrams].sort();
 }
 
-export function createDiceSimilarity(firstHashes) {
-  const first = new Set(firstHashes.map((hash) => hash.toLowerCase()));
-  return (secondHashes) => {
-    const second = new Set(secondHashes.map((hash) => hash.toLowerCase()));
-    if (first.size === 0 && second.size === 0) return 1;
-    if (first.size === 0 || second.size === 0) return 0;
-    let intersection = 0;
-    for (const hash of first) {
-      if (second.has(hash)) intersection += 1;
+export function productQgramBitPositionGroups(product) {
+  return productQgramHashes(product).map((qgramHash) =>
+    Array.from({ length: QGRAM_BLOOM_PROBE_COUNT }, (_, seed) =>
+      Number(
+        BigInt(
+          solidityPackedKeccak256(
+            ["bytes32", "uint8"],
+            [qgramHash, seed]
+          )
+        ) % BigInt(QGRAM_BLOOM_FILTER_SIZE)
+      )
+    )
+  );
+}
+
+export function encodeQgramBitPositionGroups(groups) {
+  if (!Array.isArray(groups) || groups.length > 256) {
+    throw new Error("Q-gram bit positions must contain at most 256 groups.");
+  }
+  const encoded = [];
+  for (const group of groups) {
+    if (!Array.isArray(group) || group.length !== QGRAM_BLOOM_PROBE_COUNT) {
+      throw new Error("Each q-gram must have exactly three Bloom bit positions.");
     }
-    return (2 * intersection) / (first.size + second.size);
+    for (const position of group) {
+      if (
+        !Number.isInteger(position) ||
+        position < 0 ||
+        position >= QGRAM_BLOOM_FILTER_SIZE
+      ) {
+        throw new Error("Q-gram Bloom bit positions must be between 0 and 32767.");
+      }
+      encoded.push(position.toString(16).padStart(4, "0"));
+    }
+  }
+  return `0x${encoded.join("")}`;
+}
+
+export function decodeQgramBitPositions(encoded) {
+  if (typeof encoded !== "string" || !/^0x(?:[0-9a-f]{12})*$/i.test(encoded)) {
+    throw new Error("Invalid packed q-gram Bloom bit positions.");
+  }
+  const hex = encoded.slice(2);
+  const positions = [];
+  for (let offset = 0; offset < hex.length; offset += 4) {
+    const position = Number.parseInt(hex.slice(offset, offset + 4), 16);
+    if (position >= QGRAM_BLOOM_FILTER_SIZE) {
+      throw new Error("Packed q-gram Bloom bit position is out of range.");
+    }
+    positions.push(position);
+  }
+  return positions;
+}
+
+export function uniqueBitPositions(positions) {
+  return [...new Set(positions)].sort((left, right) => left - right);
+}
+
+export function createDiceSimilarityDetails(firstValues) {
+  const normalize = (value) => typeof value === "string" ? value.toLowerCase() : value;
+  const first = new Set(firstValues.map(normalize));
+  return (secondValues) => {
+    const second = new Set(secondValues.map(normalize));
+    let intersection = 0;
+    for (const value of first) {
+      if (second.has(value)) intersection += 1;
+    }
+    const denominator = first.size + second.size;
+    return {
+      firstCount: first.size,
+      secondCount: second.size,
+      intersectionCount: intersection,
+      score: denominator === 0 ? 1 : (2 * intersection) / denominator
+    };
   };
 }
 
-export function diceSimilarity(firstHashes, secondHashes) {
-  return createDiceSimilarity(firstHashes)(secondHashes);
+export function createDiceSimilarity(firstValues) {
+  const getDetails = createDiceSimilarityDetails(firstValues);
+  return (secondValues) => getDetails(secondValues).score;
+}
+
+export function diceSimilarity(firstValues, secondValues) {
+  return createDiceSimilarity(firstValues)(secondValues);
 }
 
 export async function calculateCommitment(circuitInput) {
   const values = [
-    circuitInput.productName,
-    circuitInput.manufacturerName,
+    circuitInput.productNameChunk0,
+    circuitInput.productNameChunk1,
+    circuitInput.productNameLength,
+    circuitInput.manufacturerNameChunk0,
+    circuitInput.manufacturerNameChunk1,
+    circuitInput.manufacturerNameLength,
     circuitInput.dosageForm,
     circuitInput.manufacturingDate,
     circuitInput.expiryDate,
     circuitInput.priceCents,
     circuitInput.salt
   ].map((value) => BigInt(value));
-  return poseidon7(values).toString();
+  return poseidon11(values).toString();
 }
 
 export function formatPrice(cents) {
