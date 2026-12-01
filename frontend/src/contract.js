@@ -21,10 +21,11 @@ export const CONTRACT_ABI = [
   "function getProductCommitmentsPage(uint256 offset,uint256 limit) view returns (bytes32[] commitments,uint256 total)",
   "function mightContain(uint256 bloomGroup, bytes32 commitment) view returns (bool)",
   "function getQgramCandidateBlocks(bytes queryQgramBitPositions,uint256 minimumMatches,uint256 firstBlockIndex,uint256 blockLimit) view returns (uint256[] candidateBlocks,uint256 totalBlocks,uint256 nodesVisited)",
-  "function getQgramCandidateBlocksWithGasBreakdown(bytes queryQgramBitPositions,uint256 minimumMatches,uint256 firstBlockIndex,uint256 blockLimit) view returns (uint256[] candidateBlocks,uint256 totalBlocks,uint256 nodesVisited,uint256[6] gasByOperation)",
+  "function verifyQgramAndRecord(bytes queryQgramBitPositions,uint256 minimumMatches) returns (uint256 verificationId,uint256[] candidateBlocks,uint256 totalBlocks,uint256 nodesVisited)",
   "function verifyProof(bytes32 commitment,uint256[2] a,uint256[2][2] b,uint256[2] c,uint256[1] publicSignals) view returns (bool)",
   "event ProductRegistered(bytes32 indexed commitment,address indexed manufacturer,uint256 indexed blockNumber,uint256 bloomGroup)",
   "event ProductQgramBitPositions(bytes32 indexed commitment,uint256 indexed bloomGroup,uint256 indexed blockNumber,bytes bitPositions)",
+  "event FuzzyVerificationRecorded(uint256 indexed verificationId,address indexed verifier,bytes32 indexed queryHash,uint256 totalBlocks,uint256 nodesVisited,uint256[] candidateBlocks)",
   "event ShipmentInitiated(bytes32 indexed commitment,address indexed manufacturer,address indexed distributor)",
   "event ShipmentAccepted(bytes32 indexed commitment,address indexed distributor,uint256 timestamp)"
 ];

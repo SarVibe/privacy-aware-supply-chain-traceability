@@ -61,12 +61,18 @@ needed.
    verifies the proof against the on-chain commitment.
 3. **Fuzzy q-gram + Dice fallback:** if the exact commitment is absent, the app
    generates normalized character trigrams from all six entered fields,
-   derives three bit positions per q-gram, and screens them against a
-   hierarchical Bloom tree of registration-block filters. Passing summaries
-   are expanded to their children; `ProductQgramBitPositions` events are
-   retrieved only from passing leaf blocks, then unique product and query bit
-   position sets using Dice similarity. The administrator, manufacturer, or
-   distributor can set the shared minimum similarity threshold once (initially
+   derives three bit positions per q-gram, and submits those positions in one
+   transaction that screens the complete hierarchical Bloom tree. The contract
+   records an audit summary and emits the candidate block numbers. The browser
+   retrieves `ProductQgramBitPositions` events from passing leaf blocks and
+   ranks products using unique bit-position sets and Dice similarity. The
+   transaction receipt gas includes full hierarchy screening, candidate
+   collection, and audit-result storage/event costs; browser-side q-gram
+   generation, event retrieval, and Dice scoring are excluded. The query's
+   packed bit positions are public in transaction calldata, although product
+   text remains off-chain. A fuzzy-verification transaction can mine
+   registrations waiting in the local batch. The administrator, manufacturer,
+   or distributor can set the shared minimum similarity threshold once (initially
    90%); it cannot be changed after its first successful configuration.
    Block-level screening counts query q-grams whose three bit positions are set
    in the block-level Bloom filter; it requires `ceil(Q × threshold / 100)`
@@ -139,22 +145,15 @@ in the previous contract are not copied to the new one, so retain the source
 dataset and re-import it after a contract-version update.
 
 Verification results show overall elapsed verification time alongside
-on-chain computational complexity and EVM execution gas. The comparison
-traces each normal verification function with Anvil's `debug_traceCall`;
-fuzzy gas sums the execution gas for all paginated screening calls. These are
-exact execution measurements for the simulated calls, not transaction receipts
-or fees; view calls do not spend gas.
-A separate fuzzy-gas table attributes diagnostic gas to
-hierarchy-node access, Bloom-filter storage reads, bit-position decoding and
-index calculations, membership checks, threshold evaluation, and candidate
-collection. It uses a separate checkpoint-enabled diagnostic function;
-validation and other overhead is the diagnostic trace gas minus the measured
-components. Checkpoint instructions are included in these diagnostic values,
-so they are not the uninstrumented totals shown in the comparison. Q-gram
-hashing and initial hash-to-position derivation happen in the browser, so they
-have no EVM gas.
-End-to-end time covers the verification flow, including off-chain work where
-applicable, but excludes the extra gas-trace requests. The exact Bloom check
+on-chain computational complexity and EVM gas. Exact Bloom and Groth16 gas
+are measured by tracing their read-only calls with Anvil's `debug_traceCall`;
+they do not create transactions or charge fees. Fuzzy gas is the actual
+`gasUsed` from the state-changing full-screening transaction receipt, including
+recording the result. Q-gram hashing and initial hash-to-position derivation
+happen in the browser, so they have no EVM gas.
+End-to-end time covers the verification flow, including transaction
+confirmation and applicable off-chain work, but excludes the additional
+read-only gas-trace requests for Exact Bloom and Groth16. The exact Bloom check
 performs three bit checks, giving `O(1)` work. The fixed Groth16 verifier is
 reported as `O(1)`.
 
@@ -325,8 +324,10 @@ import supports up to 200,000 product rows and CSV files smaller than 100 MB.
 The tests cover supported batch sizes, registration filtering, packed q-gram
 bit-position event registration, stakeholder-controlled shared Dice
 threshold, and independent transactions waiting for and confirming in one
-block. A 50-registration q-gram batch was also verified to mine in a single
-local block. The browser's
+block. Fuzzy verification tests confirm full screening, persistent audit
+summaries, candidate-block events, receipt gas reporting, and mining when a
+verification arrives during a partial registration batch. A 50-registration
+q-gram batch was also verified to mine in a single local block. The browser's
 Groth16 verification uses the packaged local WASM and proving key.
 
 ## Scope and limitations

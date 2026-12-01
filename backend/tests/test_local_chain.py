@@ -71,6 +71,125 @@ class LocalChainBatchTests(unittest.TestCase):
             Web3.to_hex(signed.raw_transaction)
         )
 
+    def test_fuzzy_verification_records_candidates_and_receipt_gas(self) -> None:
+        self.chain.configure_batch_size(2)
+        qgram_hashes = [Web3.keccak(text="fuzzy-audit-query")]
+        packed_positions = encode_qgram_bit_positions(qgram_hashes)
+        register = self.chain.contract.get_function_by_signature(
+            "registerProduct(bytes32,bytes)"
+        )
+        nonce = self.chain.web3.eth.get_transaction_count(self.accounts[1])
+        transaction_hashes = []
+        for index in range(2):
+            calldata = register(
+                sample_commitment("fuzzy-audit", index + 1),
+                packed_positions,
+            )._encode_transaction_data()
+            transaction_hashes.append(
+                self._submit_signed(
+                    1,
+                    nonce + index,
+                    self.chain.contract_address,
+                    calldata,
+                    gas=10_000_000,
+                )
+            )
+        self.chain.process_pending()
+        registration_receipt = self.chain.web3.eth.get_transaction_receipt(
+            transaction_hashes[0]
+        )
+        expected_candidate_block = registration_receipt["blockNumber"]
+
+        verify = self.chain.contract.functions.verifyQgramAndRecord(
+            packed_positions,
+            1,
+        )
+        verification_hash = self._submit_signed(
+            0,
+            self.chain.web3.eth.get_transaction_count(self.accounts[0]),
+            self.chain.contract_address,
+            verify._encode_transaction_data(),
+            gas=10_000_000,
+        )
+        self.chain.process_pending()
+        receipt = self.chain.web3.eth.get_transaction_receipt(verification_hash)
+
+        self.assertEqual(receipt["status"], 1)
+        self.assertGreater(receipt["gasUsed"], 0)
+        event = next(
+            log
+            for log in receipt["logs"]
+            if Web3.to_hex(log["topics"][0]).lower()
+            == self.chain.contract.events.FuzzyVerificationRecorded().topic.lower()
+        )
+        result = self.chain.contract.events.FuzzyVerificationRecorded().process_log(
+            event
+        )["args"]
+        self.assertEqual(result["verificationId"], 1)
+        self.assertEqual(result["totalBlocks"], 1)
+        self.assertGreater(result["nodesVisited"], 0)
+        self.assertEqual(result["candidateBlocks"], [expected_candidate_block])
+        stored = self.chain.contract.functions.fuzzyVerificationRecords(1).call()
+        self.assertEqual(stored[0].lower(), self.accounts[0].lower())
+        self.assertEqual(stored[3], 1)
+        self.assertEqual(stored[4], result["nodesVisited"])
+        self.assertEqual(stored[5], 1)
+
+    def test_fuzzy_verification_transaction_flushes_partial_registration_batch(self) -> None:
+        self.chain.users = {
+            "manufacturer": {
+                "username": "manufacturer",
+                "passwordHash": hash_password("manufacturer-password-1"),
+                "accountIndex": 1,
+            }
+        }
+        token = self.chain.authenticate(
+            "manufacturer", "manufacturer-password-1"
+        )
+        self.assertIsNotNone(token)
+        qgram_hashes = [Web3.keccak(text="pending-fuzzy-audit-query")]
+        packed_positions = encode_qgram_bit_positions(qgram_hashes)
+        register = self.chain.contract.get_function_by_signature(
+            "registerProduct(bytes32,bytes)"
+        )
+        registration_data = register(
+            sample_commitment("pending-fuzzy-audit", 1),
+            packed_positions,
+        )._encode_transaction_data()
+        registration_hash = self._submit_signed(
+            1,
+            self.chain.web3.eth.get_transaction_count(self.accounts[1]),
+            self.chain.contract_address,
+            registration_data,
+            gas=10_000_000,
+        )
+        self.chain.process_pending()
+        self.assertEqual(self.chain.status()["pendingCount"], 1)
+
+        result = self.chain.submit_contract_transaction(
+            token,
+            "verifyQgramAndRecord",
+            {
+                "queryQgramBitPositions": "0x" + packed_positions.hex(),
+                "minimumMatches": 1,
+            },
+        )
+
+        self.assertFalse(result["pending"])
+        self.assertEqual(result["status"], 1)
+        self.assertGreater(int(result["gasUsed"]), 0)
+        registration_receipt = self.chain.web3.eth.get_transaction_receipt(
+            registration_hash
+        )
+        verification_receipt = self.chain.web3.eth.get_transaction_receipt(
+            result["hash"]
+        )
+        self.assertEqual(
+            registration_receipt["blockNumber"],
+            verification_receipt["blockNumber"],
+        )
+        self.assertEqual(self.chain.status()["pendingCount"], 0)
+
     def test_two_independent_registrations_wait_then_mine_together(self) -> None:
         role_data = self.chain.contract.functions.setStakeholderRole(
             self.accounts[1], 1

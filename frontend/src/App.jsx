@@ -44,7 +44,6 @@ const EMPTY_PRODUCT = {
 const BATCH_SIZES = [2, 5, 10, 20, 50];
 const MAX_CSV_ROWS = 200_000;
 const MAX_CSV_FILE_SIZE_BYTES = 100_000_000;
-const QGRAM_BLOCKS_PER_SCREEN_CALL = 16;
 const TEMP_VERIFICATION_GAS_LIMIT = 10_000_000n;
 const VERIFICATION_GAS_LIMIT_ERROR = "Gas limit exceeded (10,000,000 gas).";
 const COMMITMENT_PAGE_SIZE = 100;
@@ -178,11 +177,21 @@ function logVerificationError(method, stage, error) {
 }
 
 async function postJson(path, payload) {
-  const response = await fetch(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  });
+  let response;
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+  } catch (error) {
+    if (error instanceof TypeError && error.message === "Failed to fetch") {
+      throw new Error(
+        "Could not reach the local backend. The transaction may have been submitted; check the chain before retrying."
+      );
+    }
+    throw error;
+  }
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "The application request failed.");
   return result;
@@ -1013,34 +1022,43 @@ function App() {
     const activeThreshold = Number(await contract.fuzzyThresholdPercent());
     setFuzzyThreshold(activeThreshold);
     setSelectedFuzzyThreshold(String(activeThreshold));
-    setStage("Screening q-gram Bloom blocks");
     const minimumOverlap = minimumBlockQueryOverlap(queryQgramCount, activeThreshold);
-    const candidateBlocks = [];
-    const screeningCalls = [];
-    let totalNodesVisited = 0;
-    let totalBlockCount = 0;
-    for (
-      let firstBlockIndex = 0;
-      firstBlockIndex === 0 || firstBlockIndex < totalBlockCount;
-      firstBlockIndex += QGRAM_BLOCKS_PER_SCREEN_CALL
-    ) {
-      const screeningArgs = [
-        packedQueryBitPositions,
-        minimumOverlap,
-        firstBlockIndex,
-        QGRAM_BLOCKS_PER_SCREEN_CALL
-      ];
-      const screening = await contract.getQgramCandidateBlocks.staticCall(
-        ...screeningArgs,
-        { gasLimit: TEMP_VERIFICATION_GAS_LIMIT }
-      );
-      screeningCalls.push(screeningArgs);
-      totalBlockCount = Number(screening.totalBlocks);
-      totalNodesVisited += Number(screening.nodesVisited);
-      candidateBlocks.push(
-        ...Array.from(screening.candidateBlocks, (blockNumber) => Number(blockNumber))
+    setStage("Submitting on-chain fuzzy verification");
+    const submission = await postJson("/api/transactions", {
+      operation: "verifyQgramAndRecord",
+      arguments: {
+        queryQgramBitPositions: packedQueryBitPositions,
+        minimumMatches: minimumOverlap
+      }
+    });
+    const receipt = submission.pending
+      ? await provider.waitForTransaction(submission.hash, 1, 120_000)
+      : await provider.getTransactionReceipt(submission.hash);
+    if (!receipt) {
+      throw new Error(
+        `Fuzzy verification transaction is still pending: ${submission.hash}`
       );
     }
+    if (receipt.status !== 1) {
+      throw new Error(`Fuzzy verification transaction reverted: ${submission.hash}`);
+    }
+    const verificationEventTopic = contract.interface
+      .getEvent("FuzzyVerificationRecorded").topicHash.toLowerCase();
+    const verificationLog = receipt.logs.find((log) =>
+      log.address.toLowerCase() === contract.target.toLowerCase() &&
+      log.topics[0]?.toLowerCase() === verificationEventTopic
+    );
+    if (!verificationLog) {
+      throw new Error("The confirmed verification transaction did not emit its result event.");
+    }
+    const verificationEvent = contract.interface.parseLog(verificationLog);
+    const verificationId = Number(verificationEvent.args.verificationId);
+    const totalBlockCount = Number(verificationEvent.args.totalBlocks);
+    const totalNodesVisited = Number(verificationEvent.args.nodesVisited);
+    const candidateBlocks = Array.from(
+      verificationEvent.args.candidateBlocks,
+      (blockNumber) => Number(blockNumber)
+    );
     const candidateReductionPercent = totalBlockCount > 0
       ? ((totalBlockCount - candidateBlocks.length) / totalBlockCount) * 100
       : null;
@@ -1089,105 +1107,19 @@ function App() {
       method: `${source} fuzzy q-gram`,
       valid: matches.length > 0,
       elapsedMs: (performance.now() - started).toFixed(2),
-      verificationGas: null,
-      gasBreakdown: null,
-      traceError: "",
-      tracePending: true,
+      verificationGas: receipt.gasUsed.toString(),
       queryQgramCount,
       totalBlockCount,
       candidateBlockCount: candidateBlocks.length,
       candidateReductionPercent,
       fuzzyThreshold: activeThreshold,
       totalNodesVisited,
+      verificationId,
+      verificationTransactionHash: receipt.hash,
       fuzzyMatches,
-      note: `${candidateBlocks.length} of ${totalBlockCount} blocks passed on-chain Bloom screening.`
+      note: `${candidateBlocks.length} of ${totalBlockCount} blocks passed on-chain Bloom screening. Gas includes full on-chain screening and audit-result recording; Dice similarity is calculated in the browser.`
     };
     recordVerification(result);
-
-    void (async () => {
-      let verificationGas = 0n;
-      let diagnosticGas = 0n;
-      let operationGasTotals = Array(6).fill(0n);
-      let screeningOverheadGas = 0n;
-      let traceError = "";
-      let traceMeasurementsAvailable = true;
-      for (const screeningCall of screeningCalls) {
-        const trace = await tryTraceContractCallGas(
-          provider,
-          contract,
-          account,
-          "getQgramCandidateBlocks",
-          screeningCall
-        );
-        const diagnosticTrace = await tryTraceContractCallGas(
-          provider,
-          contract,
-          account,
-          "getQgramCandidateBlocksWithGasBreakdown",
-          screeningCall
-        );
-        let diagnosticScreening;
-        try {
-          diagnosticScreening = await contract.getQgramCandidateBlocksWithGasBreakdown(
-            ...screeningCall,
-            { gasLimit: TEMP_VERIFICATION_GAS_LIMIT }
-          );
-        } catch (error) {
-          traceMeasurementsAvailable = false;
-          traceError = traceError || errorMessage(error);
-          continue;
-        }
-        if (trace.error || diagnosticTrace.error) {
-          traceMeasurementsAvailable = false;
-          traceError = traceError || trace.error || diagnosticTrace.error;
-          continue;
-        }
-        const gasByOperation = Array.from(
-          diagnosticScreening.gasByOperation,
-          (gas) => BigInt(gas)
-        );
-        const classifiedGas = gasByOperation.reduce(
-          (total, gas) => total + gas,
-          0n
-        );
-        if (classifiedGas > diagnosticTrace.gas) {
-          traceMeasurementsAvailable = false;
-          traceError = traceError || "Gas breakdown exceeded the diagnostic estimate.";
-          continue;
-        }
-        verificationGas += trace.gas;
-        diagnosticGas += diagnosticTrace.gas;
-        operationGasTotals = operationGasTotals.map(
-          (total, index) => total + gasByOperation[index]
-        );
-        screeningOverheadGas += diagnosticTrace.gas - classifiedGas;
-      }
-
-      setComparisonResults((previous) => {
-        if (previous.fuzzy !== result) return previous;
-        return {
-          ...previous,
-          fuzzy: {
-            ...result,
-            verificationGas: traceMeasurementsAvailable ? verificationGas.toString() : null,
-            gasBreakdown: traceMeasurementsAvailable
-              ? {
-                  hierarchyNodeAccess: operationGasTotals[0].toString(),
-                  bloomFilterStorageReads: operationGasTotals[1].toString(),
-                  bitPositionCalculations: operationGasTotals[2].toString(),
-                  membershipChecks: operationGasTotals[3].toString(),
-                  thresholdEvaluation: operationGasTotals[4].toString(),
-                  candidateCollection: operationGasTotals[5].toString(),
-                  overhead: screeningOverheadGas.toString(),
-                  diagnosticTotal: diagnosticGas.toString()
-                }
-              : null,
-            traceError,
-            tracePending: false
-          }
-        };
-      });
-    })();
   }
 
   async function verifyWithGroth16() {
@@ -1474,6 +1406,10 @@ function App() {
             <button className="secondary" disabled={busy} onClick={verifyWithBloom}>Bloom-only</button>
             <button className="secondary" disabled={busy} onClick={verifyWithGroth16}>Groth16-only</button>
           </div>
+          <small>
+            If no exact Bloom match is found, fuzzy screening submits packed q-gram positions in a public transaction.
+            Product text and Dice scoring remain off-chain. A verification transaction may mine any registrations waiting in the local batch.
+          </small>
           {verification && (
             <div className={`result-card ${verification.valid ? "valid" : "invalid"}`}>
               <strong>
@@ -1535,6 +1471,18 @@ function App() {
                         <tr>
                           <td>Overall verification time</td>
                           <td>{verification.elapsedMs} ms</td>
+                        </tr>
+                        <tr>
+                          <td>On-chain screening and result-recording gas (receipt)</td>
+                          <td>{BigInt(verification.verificationGas).toLocaleString("en-US")}</td>
+                        </tr>
+                        <tr>
+                          <td>Verification transaction</td>
+                          <td><code>{verification.verificationTransactionHash}</code></td>
+                        </tr>
+                        <tr>
+                          <td>Verification record ID</td>
+                          <td>{verification.verificationId}</td>
                         </tr>
                         <tr>
                           <td>Final Dice similarity</td>
@@ -1610,9 +1558,7 @@ function App() {
                     <tr>
                       <td>EVM execution gas (gas units)</td>
                       <td>{comparisonResults.bloom?.verificationGas ?? "Not measured"}</td>
-                      <td>{comparisonResults.fuzzy?.tracePending
-                        ? "Collecting…"
-                        : comparisonResults.fuzzy?.verificationGas ?? "Not measured"}</td>
+                      <td>{comparisonResults.fuzzy?.verificationGas ?? "Not measured"}</td>
                       <td>{comparisonResults.groth16?.verificationGas ?? "Not measured"}</td>
                     </tr>
                     <tr>
@@ -1624,112 +1570,16 @@ function App() {
                   </tbody>
                 </table>
               </div>
-              {["bloom", "fuzzy", "groth16"].map((method) =>
+              <small>
+                Exact Bloom and Groth16 figures are traced read-only calls; fuzzy gas is the state-changing transaction receipt.
+              </small>
+              {["bloom", "groth16"].map((method) =>
                 comparisonResults[method]?.traceError ? (
                   <small key={method}>
                     {method} gas metrics unavailable: {comparisonResults[method].traceError}
                   </small>
                 ) : null
               )}
-            </div>
-          )}
-          {comparisonResults.fuzzy && (
-            <div className="result-card">
-                <strong>Fuzzy Bloom gas breakdown (instrumented diagnostics)</strong>
-                <small>
-                  The comparison estimates the normal screening function.
-                  This diagnostic breakdown includes checkpoint overhead.
-                </small>
-                <div className="table-scroll">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Operation</th>
-                        <th>Description</th>
-                        <th>Gas (units)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <td>Hierarchy node access</td>
-                        <td>Tree traversal, branch selection, and node coordination</td>
-                        <td>{comparisonResults.fuzzy.tracePending
-                          ? "Collecting…"
-                          : comparisonResults.fuzzy.gasBreakdown
-                            ? BigInt(comparisonResults.fuzzy.gasBreakdown.hierarchyNodeAccess).toLocaleString("en-US")
-                            : "Not measured"}</td>
-                      </tr>
-                      <tr>
-                        <td>Q-gram hashing</td>
-                        <td>Computed in the browser before on-chain screening</td>
-                        <td>Off-chain</td>
-                      </tr>
-                      <tr>
-                        <td>Bloom-filter storage reads</td>
-                        <td>Reads Bloom-filter storage words for visited nodes</td>
-                        <td>{comparisonResults.fuzzy.tracePending
-                          ? "Collecting…"
-                          : comparisonResults.fuzzy.gasBreakdown
-                            ? BigInt(comparisonResults.fuzzy.gasBreakdown.bloomFilterStorageReads).toLocaleString("en-US")
-                            : "Not measured"}</td>
-                      </tr>
-                      <tr>
-                        <td>Bit-position calculations</td>
-                        <td>Decodes packed positions and derives storage offsets; hash-to-position runs off-chain</td>
-                        <td>{comparisonResults.fuzzy.tracePending
-                          ? "Collecting…"
-                          : comparisonResults.fuzzy.gasBreakdown
-                            ? BigInt(comparisonResults.fuzzy.gasBreakdown.bitPositionCalculations).toLocaleString("en-US")
-                            : "Not measured"}</td>
-                      </tr>
-                      <tr>
-                        <td>Bloom-filter membership checks</td>
-                        <td>Tests whether selected Bloom bits are set</td>
-                        <td>{comparisonResults.fuzzy.tracePending
-                          ? "Collecting…"
-                          : comparisonResults.fuzzy.gasBreakdown
-                            ? BigInt(comparisonResults.fuzzy.gasBreakdown.membershipChecks).toLocaleString("en-US")
-                            : "Not measured"}</td>
-                      </tr>
-                      <tr>
-                        <td>Threshold evaluation</td>
-                        <td>Counts matches and checks the overlap threshold</td>
-                        <td>{comparisonResults.fuzzy.tracePending
-                          ? "Collecting…"
-                          : comparisonResults.fuzzy.gasBreakdown
-                            ? BigInt(comparisonResults.fuzzy.gasBreakdown.thresholdEvaluation).toLocaleString("en-US")
-                            : "Not measured"}</td>
-                      </tr>
-                      <tr>
-                        <td>Candidate collection</td>
-                        <td>Selects passing blocks and builds the result array</td>
-                        <td>{comparisonResults.fuzzy.tracePending
-                          ? "Collecting…"
-                          : comparisonResults.fuzzy.gasBreakdown
-                            ? BigInt(comparisonResults.fuzzy.gasBreakdown.candidateCollection).toLocaleString("en-US")
-                            : "Not measured"}</td>
-                      </tr>
-                      <tr>
-                        <td>Validation and other overhead</td>
-                        <td>Input validation, ABI handling, and remaining execution costs</td>
-                        <td>{comparisonResults.fuzzy.tracePending
-                          ? "Collecting…"
-                          : comparisonResults.fuzzy.gasBreakdown
-                            ? BigInt(comparisonResults.fuzzy.gasBreakdown.overhead).toLocaleString("en-US")
-                            : "Not measured"}</td>
-                      </tr>
-                      <tr>
-                            <td>Instrumented diagnostic execution gas</td>
-                            <td>Gas for the checkpoint-enabled diagnostic call</td>
-                            <td>{comparisonResults.fuzzy.tracePending
-                              ? "Collecting…"
-                              : comparisonResults.fuzzy.gasBreakdown
-                                ? BigInt(comparisonResults.fuzzy.gasBreakdown.diagnosticTotal).toLocaleString("en-US")
-                                : "Not measured"}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
             </div>
           )}
         </section>

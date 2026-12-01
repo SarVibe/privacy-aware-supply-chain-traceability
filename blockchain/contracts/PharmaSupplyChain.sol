@@ -26,6 +26,15 @@ contract PharmaSupplyChain {
         bool exists;
     }
 
+    struct FuzzyVerificationRecord {
+        address verifier;
+        uint64 timestamp;
+        bytes32 queryHash;
+        uint256 totalBlocks;
+        uint256 nodesVisited;
+        uint256 candidateCount;
+    }
+
     struct QgramScreenQuery {
         bytes packedPositions;
         uint256 queryQgramCount;
@@ -73,9 +82,11 @@ contract PharmaSupplyChain {
     IGroth16Verifier public immutable verifier;
     uint8 public fuzzyThresholdPercent = 90;
     bool public fuzzyThresholdConfigured;
+    uint256 public fuzzyVerificationCount;
 
     mapping(address => StakeholderRole) public stakeholderRoles;
     mapping(bytes32 => ProductRecord) private products;
+    mapping(uint256 => FuzzyVerificationRecord) public fuzzyVerificationRecords;
     mapping(uint256 => uint256[BLOOM_WORDS]) private groupBloomFilters;
     mapping(uint256 => uint256[QGRAM_BLOOM_WORDS]) private blockQgramBloomFilters;
     mapping(uint256 => bool) private hasQgramBloomBlock;
@@ -98,6 +109,14 @@ contract PharmaSupplyChain {
         uint256 indexed bloomGroup,
         uint256 indexed blockNumber,
         bytes bitPositions
+    );
+    event FuzzyVerificationRecorded(
+        uint256 indexed verificationId,
+        address indexed verifier,
+        bytes32 indexed queryHash,
+        uint256 totalBlocks,
+        uint256 nodesVisited,
+        uint256[] candidateBlocks
     );
     event ShipmentInitiated(
         bytes32 indexed commitment,
@@ -281,6 +300,75 @@ contract PharmaSupplyChain {
             result.totalBlocks,
             result.nodesVisited,
             gasByOperation
+        );
+    }
+
+    function verifyQgramAndRecord(
+        bytes calldata queryQgramBitPositions,
+        uint256 minimumMatches
+    ) external returns (
+        uint256 verificationId,
+        uint256[] memory candidateBlocks,
+        uint256 totalBlocks,
+        uint256 nodesVisited
+    ) {
+        require(
+            msg.sender == administrator ||
+                stakeholderRoles[msg.sender] != StakeholderRole.None,
+            "Authorized stakeholder required"
+        );
+        _validateQgramBitPositions(queryQgramBitPositions);
+        uint256 queryQgramCount = queryQgramBitPositions.length / 6;
+        require(
+            queryQgramCount > 0 && queryQgramCount <= MAX_QGRAMS,
+            "Invalid query q-gram count"
+        );
+        require(minimumMatches > 0, "Minimum matches must be positive");
+
+        totalBlocks = qgramBloomBlockNumbers.length;
+        candidateBlocks = new uint256[](totalBlocks);
+        uint256 candidateCount;
+        for (
+            uint256 firstBlockIndex;
+            firstBlockIndex < totalBlocks;
+            firstBlockIndex += MAX_QGRAM_BLOCKS_PER_SCREEN_CALL
+        ) {
+            QgramScreenResult memory page = _getQgramCandidateBlocks(
+                queryQgramBitPositions,
+                minimumMatches,
+                firstBlockIndex,
+                MAX_QGRAM_BLOCKS_PER_SCREEN_CALL,
+                false
+            );
+            nodesVisited += page.nodesVisited;
+            for (
+                uint256 candidateIndex;
+                candidateIndex < page.candidateBlocks.length;
+                candidateIndex++
+            ) {
+                candidateBlocks[candidateCount++] =
+                    page.candidateBlocks[candidateIndex];
+            }
+        }
+        _resizeCandidateBlocks(candidateBlocks, candidateCount);
+
+        verificationId = ++fuzzyVerificationCount;
+        bytes32 queryHash = keccak256(queryQgramBitPositions);
+        fuzzyVerificationRecords[verificationId] = FuzzyVerificationRecord({
+            verifier: msg.sender,
+            timestamp: uint64(block.timestamp),
+            queryHash: queryHash,
+            totalBlocks: totalBlocks,
+            nodesVisited: nodesVisited,
+            candidateCount: candidateCount
+        });
+        emit FuzzyVerificationRecorded(
+            verificationId,
+            msg.sender,
+            queryHash,
+            totalBlocks,
+            nodesVisited,
+            candidateBlocks
         );
     }
 

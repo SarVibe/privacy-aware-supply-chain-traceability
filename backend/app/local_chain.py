@@ -34,7 +34,7 @@ CONTRACTS_DIR = PROJECT_ROOT / "blockchain" / "contracts"
 FRONTEND_DIR = PROJECT_ROOT / "frontend" / "dist"
 SOLC_VERSION = "0.8.24"
 ZK_CIRCUIT_VERSION = 3
-CONTRACT_VERSION = 2
+CONTRACT_VERSION = 3
 CHAIN_ID = 131277322940537
 RPC_HOST = "127.0.0.1"
 RPC_PORT = 8546
@@ -61,10 +61,14 @@ REGISTRATION_SELECTORS = {
     LEGACY_REGISTRATION_SELECTOR,
     QGRAM_REGISTRATION_SELECTOR,
 }
+FUZZY_VERIFICATION_SELECTOR = Web3.to_hex(
+    Web3.keccak(text="verifyQgramAndRecord(bytes,uint256)")[:4]
+)
 APPLICATION_SELECTORS = {
     *REGISTRATION_SELECTORS,
     Web3.to_hex(Web3.keccak(text="setStakeholderRole(address,uint8)")[:4]),
     Web3.to_hex(Web3.keccak(text="setFuzzyThresholdPercent(uint8)")[:4]),
+    FUZZY_VERIFICATION_SELECTOR,
     Web3.to_hex(Web3.keccak(text="transferToDistributor(bytes32,address)")[:4]),
     Web3.to_hex(Web3.keccak(text="acceptShipment(bytes32)")[:4]),
 }
@@ -545,6 +549,47 @@ class LocalChain:
             elif operation == "acceptShipment":
                 commitment = self._validated_bytes32(arguments, "commitment")
                 function = self.contract.functions.acceptShipment(commitment)
+            elif operation == "verifyQgramAndRecord":
+                if (
+                    not isinstance(arguments.get("queryQgramBitPositions"), str)
+                    or not re.fullmatch(
+                        r"0x(?:[0-9a-fA-F]{12}){1,256}",
+                        arguments["queryQgramBitPositions"],
+                    )
+                ):
+                    raise ValueError(
+                        "queryQgramBitPositions must encode 1 to 256 groups of three 16-bit positions."
+                    )
+                query_qgram_bit_positions = bytes.fromhex(
+                    arguments["queryQgramBitPositions"][2:]
+                )
+                if any(
+                    int.from_bytes(query_qgram_bit_positions[offset : offset + 2], "big")
+                    >= 32768
+                    for offset in range(0, len(query_qgram_bit_positions), 2)
+                ):
+                    raise ValueError(
+                        "Q-gram Bloom bit positions must be between 0 and 32767."
+                    )
+                minimum_matches = arguments.get("minimumMatches")
+                if (
+                    isinstance(minimum_matches, bool)
+                    or not isinstance(minimum_matches, int)
+                    or minimum_matches <= 0
+                ):
+                    raise ValueError("Minimum q-gram matches must be a positive integer.")
+                if (
+                    sender.lower()
+                    != self.contract.functions.administrator().call().lower()
+                    and int(self.contract.functions.stakeholderRoles(sender).call()) == 0
+                ):
+                    raise PermissionError(
+                        "Administrator, manufacturer, or distributor access is required."
+                    )
+                function = self.contract.functions.verifyQgramAndRecord(
+                    query_qgram_bit_positions,
+                    minimum_matches,
+                )
             elif operation == "setStakeholderRole":
                 stakeholder = Web3.to_checksum_address(arguments.get("stakeholder", ""))
                 role = arguments.get("role")
@@ -609,6 +654,14 @@ class LocalChain:
                         f"CSV row: {arguments.get('csvRowNumber', '-')}."
                     ) from error
                 raise
+            except Exception as error:
+                logger.exception(
+                    "Gas estimation failed for local contract operation %s",
+                    operation,
+                )
+                raise ValueError(
+                    f"Could not estimate gas for {operation}: {error}"
+                ) from error
             priority_fee = self.web3.eth.max_priority_fee
             if operation == "registerProduct":
                 registration_qgram_count = len(qgram_bit_positions) // 6
@@ -699,6 +752,7 @@ class LocalChain:
             "hash": transaction_hash,
             "pending": receipt is None,
             "status": None if receipt is None else int(receipt["status"]),
+            "gasUsed": None if receipt is None else str(receipt["gasUsed"]),
         }
 
     @staticmethod
@@ -1012,10 +1066,18 @@ class LocalChain:
             return False
         return selector not in REGISTRATION_SELECTORS
 
+    def _is_fuzzy_verification_transaction(
+        self, transaction: dict[str, Any]
+    ) -> bool:
+        if (transaction.get("to") or "").lower() != self.contract_address.lower():
+            return False
+        return self._calldata(transaction)[:10] == FUZZY_VERIFICATION_SELECTOR
+
     def _mine_batch(
         self,
         pending_transactions: list[dict[str, Any]],
         registrations: list[dict[str, Any]],
+        force: bool = False,
     ) -> bool:
         candidate_hashes = {item["hash"].lower() for item in registrations}
         if not candidate_hashes:
@@ -1033,7 +1095,7 @@ class LocalChain:
         if registrations:
             fresh_pending = self._get_pending_transactions()
             registrations = self._valid_registrations(fresh_pending)
-            if len(registrations) < self.minimum_transactions:
+            if len(registrations) < self.minimum_transactions and not force:
                 return False
 
         queued = list(self.pending_transactions.items())
@@ -1106,6 +1168,12 @@ class LocalChain:
             self.pending_registrations = registrations
             if len(registrations) >= self.minimum_transactions:
                 if self._mine_batch(transactions, registrations):
+                    self.pending_registrations = []
+            elif any(
+                self._is_fuzzy_verification_transaction(item)
+                for item in transactions
+            ):
+                if self._mine_batch(transactions, registrations, force=True):
                     self.pending_registrations = []
             elif (
                 not registrations
@@ -1576,6 +1644,15 @@ def make_web_handler(chain: LocalChain) -> type[SimpleHTTPRequestHandler]:
             except RuntimeError as error:
                 logger.exception("Could not complete local application request")
                 self._send_json({"error": str(error)}, 500)
+            except Exception as error:
+                logger.exception(
+                    "Unexpected local application request failure | path=%s",
+                    self.path,
+                )
+                self._send_json(
+                    {"error": f"Local application request failed: {error}"},
+                    500,
+                )
 
         def _read_json(self) -> dict[str, Any]:
             content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip()
